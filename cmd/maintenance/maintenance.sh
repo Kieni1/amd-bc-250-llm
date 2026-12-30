@@ -20,7 +20,8 @@ DEFAULT_OWUI_API_KEY_FILE="/var/lib/bc250-llm-server/secrets/openwebui-admin.key
 # enabled only by `setup`/`setup --defaults`, never by an RPM upgrade. A host
 # that enabled backups before a timer was added to this list keeps running
 # without it until setup is rerun. This recurs for EVERY timer added here later;
-# before v1.0, add an upgrade step (or a status warning) for newly added timers.
+# `bc250 health` and `maintenance status` warn when the documents timer is off
+# while a managed corpus exists; before v1.0, generalize to newly added timers.
 BACKUP_TIMERS=(owui-backup-config.timer owui-backup-users.timer owui-backup-documents.timer)
 OPTIONAL_TIMERS=(owui-prune.timer owui-warmup.timer bc250-night-shutdown.timer)
 ALL_TIMERS=("${BACKUP_TIMERS[@]}" "${OPTIONAL_TIMERS[@]}")
@@ -165,7 +166,7 @@ prefer_shared_maintenance_credential() {
       ;;
     legacy-inline-key)
       echo "WARNING: using a legacy inline Open WebUI key from maintenance.env." >&2
-      echo "Run 'sudo bc250 advanced openwebui init' to establish the shared protected credential, then rerun maintenance setup." >&2
+      echo "Run 'sudo bc250 advanced openwebui init --save-default-token' to establish the shared protected credential, then rerun maintenance setup." >&2
       return 0
       ;;
     invalid-token-file-symlink)
@@ -178,7 +179,7 @@ prefer_shared_maintenance_credential() {
       ;;
     *)
       echo "ERROR: Open WebUI maintenance credential is unavailable." >&2
-      echo "Run 'sudo bc250 advanced openwebui init' first; maintenance no longer asks users to store a second API key." >&2
+      echo "Run 'sudo bc250 advanced openwebui init --save-default-token' first; maintenance no longer asks users to store a second API key." >&2
       return 1
       ;;
   esac
@@ -273,7 +274,7 @@ ask_power_action() {
 ask_power_time() {
   local default="$1" answer
   while true; do
-    answer="$(ask_value "First weekday power-saving attempt, HH:MM (four more attempts follow every 15 minutes)" "$default")"
+    answer="$(ask_value "First weekday power-saving attempt, HH:MM (eight more attempts follow every 15 minutes)" "$default")"
     if [[ "$answer" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]; then
       printf '%s' "$answer"
       return 0
@@ -354,9 +355,11 @@ import sys
 start = datetime.datetime.strptime(sys.argv[1], "%H:%M")
 print("[Timer]")
 print("OnCalendar=")
-for offset in range(0, 61, 15):
+# N8: attempts every 15 minutes for two hours; idle browser tabs stop deferring after 120 minutes.
+for offset in range(0, 121, 15):
     current = start + datetime.timedelta(minutes=offset)
-    print(f"OnCalendar=Mon..Fri {current:%H:%M}:00")
+    days = "Mon..Fri" if current.date() == start.date() else "Tue..Sat"
+    print(f"OnCalendar={days} {current:%H:%M}:00")
 PY_SCHEDULE
   install -m0644 "${POWER_DROPIN}.tmp" "$POWER_DROPIN"
   rm -f -- "${POWER_DROPIN}.tmp"
@@ -369,6 +372,14 @@ setup_pruning() {
     return
   fi
 
+  if [[ "$(maintenance_credential_state || true)" == missing:* ]]; then
+    # Do not let an older live policy resume when a key is saved later.
+    set_setting DRY_RUN 1
+    disable_units owui-prune.timer
+    echo "WARNING: skipping upload pruning setup because no maintenance API key is configured. Pruning reset to dry-run." >&2
+    echo "Run sudo bc250 advanced openwebui init --save-default-token and rerun maintenance setup." >&2
+    return 0
+  fi
   prefer_shared_maintenance_credential || return 1
 
   while true; do
@@ -406,10 +417,15 @@ setup_power() {
     return
   fi
   action="$(ask_power_action "$(get_setting NIGHT_POWER_ACTION poweroff)")"
-  current_time="$(sed -n 's/^OnCalendar=Mon\.\.Fri \([0-9][0-9]:[0-9][0-9]\):00$/\1/p' "$POWER_DROPIN" 2>/dev/null | head -n1)"
+  current_time=""
+  if [[ -f "$POWER_DROPIN" ]]; then
+    current_time="$(sed -n 's/^OnCalendar=Mon\.\.Fri \([0-9][0-9]:[0-9][0-9]\):00$/\1/p' "$POWER_DROPIN" 2>/dev/null | head -n1)"
+  fi
+  [[ -n "$current_time" ]] || current_time="$(get_setting NIGHT_POWER_START 18:30)"
   time="$(ask_power_time "${current_time:-18:30}")"
   write_power_schedule "$time"
   set_setting NIGHT_POWER_ACTION "$action"
+  set_setting NIGHT_POWER_START "$time"
 
   if ask_yes_no "Configure Wake-on-LAN so an external companion can wake this host" yes; then
     nic="$(ask_wol_interface)"
@@ -499,6 +515,17 @@ backup_summary() {
   fi
 }
 
+# B2: warn (never enable) when a managed corpus exists but its backup timer is off.
+documents_timer_warning() {
+  local root="${BC250_DOCUMENT_ROOT:-/srv/bc250-documents}" state
+  systemd_available || return 0
+  find "$root"/public/*/active "$root"/confidential/*/active -maxdepth 1 -type f -print -quit 2>/dev/null | grep -q . || return 0
+  state="$(systemctl is-enabled owui-backup-documents.timer 2>/dev/null || true)"
+  [[ "$state" == enabled ]] && return 0
+  printf '  WARNING: managed documents exist but owui-backup-documents.timer is %s.\n' "${state:-unknown}"
+  echo "           Run: sudo bc250 maintenance setup  (or: sudo systemctl enable --now owui-backup-documents.timer)"
+}
+
 show_status() {
   local api_state='not configured' credential_state warmup_state='disabled' power_state='disabled'
   if [[ -e "$CONFIG" && ! -r "$CONFIG" ]]; then
@@ -522,6 +549,7 @@ show_status() {
   echo
   echo "Schedules"
   for unit in "${ALL_TIMERS[@]}"; do timer_line "$unit"; done
+  documents_timer_warning
   echo
   echo "Policy"
   printf '  Backups kept:       config=%s users=%s documents=%s\n' "$(get_setting KEEP_CONFIG 7)" "$(get_setting KEEP_USERS 14)" "$(get_setting KEEP_DOCUMENTS 7)"
@@ -588,7 +616,7 @@ preflight_prune() {
     '' \
     "Current policy: age=$(get_setting MAX_AGE_DAYS 90)d; ceiling=$(get_setting MAX_TOTAL_GB 20)GiB" \
     "Dry run: $([[ $(get_setting DRY_RUN 1) == 1 ]] && echo enabled || echo disabled)" \
-    'Run: sudo bc250 advanced openwebui init' \
+    'Run: sudo bc250 advanced openwebui init --save-default-token' \
     'Then rerun maintenance setup/status and retry. No uploads were changed.' >&2
   return 1
 }
@@ -636,7 +664,7 @@ request_shutdown() {
 }
 
 request_companion_shutdown() {
-  local safe_power_ports night_power_action require_wol
+  local safe_power_ports night_power_action require_wol power_start browser_grace browser_active
   require_root
   [[ "${SUDO_USER:-}" == "$POWER_CONTROL_USER" && -n "${SSH_CONNECTION:-}" ]] || {
     echo "ERROR: companion shutdown is restricted to the forced SSH power-control identity." >&2
@@ -654,12 +682,18 @@ request_companion_shutdown() {
   safe_power_ports="$(get_setting SAFE_POWER_PORTS '22 80 443 3000 8090 11434 11435 11436 11437')"
   night_power_action="$(get_setting NIGHT_POWER_ACTION poweroff)"
   require_wol="$(get_setting REQUIRE_WOL 0)"
+  power_start="$(get_setting NIGHT_POWER_START 18:30)"
+  browser_grace="$(get_setting BROWSER_DEFER_MINUTES 120)"
+  browser_active="$(get_setting BROWSER_ACTIVE_MINUTES 15)"
 
   # Exempt only the authenticated forced-command SSH connection carrying this
   # request. All other protected TCP activity remains a shutdown deferral.
   BC250_SAFE_POWER_EXEMPT_SSH="$SSH_CONNECTION" \
     SAFE_POWER_PORTS="$safe_power_ports" \
     NIGHT_POWER_ACTION="$night_power_action" \
+    NIGHT_POWER_START="$power_start" \
+    BROWSER_DEFER_MINUTES="$browser_grace" \
+    BROWSER_ACTIVE_MINUTES="$browser_active" \
     REQUIRE_WOL="$require_wol" \
     "$SAFE_POWER_HELPER"
 }

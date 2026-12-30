@@ -32,7 +32,7 @@ resolve_owui_api_key() {
   fi
   [[ -n "$token" && "$token" != REPLACE_WITH_ADMIN_API_KEY && "$token" =~ ^[A-Za-z0-9._~+/=-]+$ ]] || {
     echo "ERROR: Open WebUI maintenance credential is unavailable or malformed." >&2
-    echo "Run: sudo bc250 advanced openwebui init" >&2
+    echo "Run: sudo bc250 advanced openwebui init --save-default-token" >&2
     return 1
   }
   printf '%s' "$token"
