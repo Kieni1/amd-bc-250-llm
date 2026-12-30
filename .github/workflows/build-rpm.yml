@@ -24,7 +24,7 @@ env:
   LANG: C
   LC_ALL: C
   BC250_REQUIRE_GIT_SOURCE: "1"
-  BC250_BUILD_IMAGE_REF: "fedora:44"
+  BC250_BUILD_IMAGE_REF: "fedora:45"
   BC250_RELEASE_AUTHORITY: ${{ github.event_name == 'workflow_dispatch' && inputs.release_authority && 'true' || 'false' }}
 
 jobs:
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     container:
-      image: fedora:44
+      image: fedora:45
 
     steps:
       - name: Install build tools

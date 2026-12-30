@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 repo_path=/workspace/bc250-llm-server
-build_image="${BC250_BUILD_IMAGE:-fedora:44}"
+build_image="${BC250_BUILD_IMAGE:-fedora:45}"
 pull_policy="${BC250_BUILD_PULL_POLICY:-missing}"
 host_uid="$(id -u)"
 host_gid="$(id -g)"
