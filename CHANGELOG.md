@@ -1,6 +1,118 @@
 # Changelog
 
-## 0.20.0-6 - 2026-11-09 (SOURCE finalized; BUILD/DEVICE pending)
+## 0.21.0-1 - 2026-12-30 (final source candidate, unpublished)
+
+- Check million and billion currency units in both translation directions and restore bullets when only the list markers changed.
+- Ignore successful browser session renewals and the version check that an open tab sends every minute after the night grace period. Handle nginx forwarding, companion settings and retries across midnight.
+- Continue verification if optional key creation fails. Skip pruning setup when no key is available.
+- Disable Canvas and Artifacts at startup and in persisted settings. Update completion, upgrade and translation guidance.
+
+- Recognize Swiss currency wording, DE/FR percentage ranges and abbreviated Friday dates. Explain how to recover interrupted uploads after a local edit.
+- Set Ruff's Python target to 3.14 and correct the lint findings without suppressions.
+- Journal uploads before verification and recover exact matches after an explicitly confirmed reindex. Resume verified replacement pairs.
+- Accept DE/FR amount and range equivalents, review isolated sparse pages and normalize layout spacing.
+- Preserve administrator-owned raw models, retain native Documents questions and set a 6144-token MiniCPM5 use-case default.
+- Bind managed cleanup to a private per-endpoint ledger, verify uploaded files and distinguish manifest state from retrieval quality.
+- Preserve PDF page markers, flag complex DOCX features and detect changed values, repeated facts and edits after interactive review.
+- Pin full-text handling and tighten evidence, citation and K6 checks.
+- Update the seven Office presets while retaining all production weights. Add DE/FR correspondence defaults, date handling, source guidance and a dedicated Structured prompt.
+- Isolate pasted translation requests and check completion, amounts and displayed output. Track successful deliveries separately from guard interventions.
+- Check Advanced completion and run Deep admission off the event loop with medium reasoning for the Office preset. Redirect indexed searches to Documents before eviction.
+- Add matched dense and hybrid K6 retrieval arms and Documents temperature comparisons on fixed evidence.
+- Target Fedora 45 and pin Open WebUI 0.14.3 and Tika 4.3.0-full.
+- Migrate title and tag settings to the system model API. Preserve existing
+  API keys and check discovered model ownership before import.
+- Select the main RPM by header, stage the Ollama swap and retry incomplete model registrations.
+
+- Update the pinned Linux AMD64 Ollama payload to 0.40.26.
+- Add optional MiniCPM5, Hy-MT3 and Qwen3.6 IQ2_XXS comparisons with 8192-token context.
+- Add explicit DE↔FR dispatch for Hy-MT3 and record effective translation settings.
+- Show installed active main/task models during development. Restrict active-user
+  counts to admins and keep Easter eggs enabled.
+- Require a three-part product version and a positive integer RPM release.
+- Limit browser chats to five uploads and Deep to three files with 30,000 characters in total. Retain a longer prompt prefix in Office roles.
+- Bound saved prompt memory across Ollama lanes and warn about configuration drift, truncation and older Mesa Vulkan packages.
+- Fix recursive translation diagnostics and withhold unchecked answers. Recognize additional DE/FR negations.
+- Compare the installed Mesa version directly and show Knowledge recovery instructions for files without ledger entries.
+- Match everyday DE/FR office forms such as "ist zu bezahlen" with "doit être payé" instead of withholding faithful translations.
+- Accept short attachments in Deep without a manual switch and refuse oversized full-text files.
+- Accept attachments from temporary chats in Deep.
+- Let Deep wait for a running title, tag or search request instead of refusing the message at once.
+- Stop withholding translations because of nouns such as "Umzugskosten" or phrases such as "leicht zu finden".
+- Recognize the letter opening "Wir haben Ihnen Folgendes mitzuteilen" and check any obligations that follow.
+- Describe Gemma reasoning as provider-selected and align latency budgets and Documents replay with the presets.
+
+## 0.20.0-7 - 2026-11-11 (built and installed, formal DEVICE acceptance skipped)
+
+- DEC-059: Swiss Standard German spelling in all production office prompts, and
+  deterministic ß→ss for FR→DE translation output.
+- DEC-059: Office - Generalist leaves production; its Nemotron weights become the
+  admin-only experiment `exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k`.
+  `apply` removes the retired preset and raw record; the old registration is
+  purgeable with `bc250 model purge-retired`.
+- N8: idle browser tabs defer the night power action for at most two hours after
+  the configured start; the schedule retries every 15 minutes until then.
+- Open WebUI interface defaults: German UI for new accounts, new chats on
+  Office - Standard, no prompt suggestions, Notes/user status/admin analytics
+  off, context compaction pinned off, speech and call buttons off on fresh
+  installs.
+- User-facing wording: curated preset descriptions are plain German / French
+  instead of sampler details; translation attachment refusals and the
+  withheld notice are German/French-first (the English withheld marker the
+  benchmark detects is kept); `openwebui verify` prints the repair command on
+  drift; the DE RAG recipe carries the Swiss spelling rule.
+- DEC-058: additive system-prompt candidates (formal address for correspondence,
+  plain-text emails/letters, current date; Documents Knowledge-tool, injection and
+  citation rules) with `usecase --system-prompts` A/B
+  support, a `plain_text` case check and a bundled DE/FR fixture. Production
+  prompts are unchanged. Each candidate holds the production prompt once plus
+  its additions (an earlier draft repeated the production body; test-enforced).
+- DEC-057: office presets carry the exact production Modelfile system prompt, so
+  user, folder or voice prompts in Open WebUI no longer replace it; production
+  prompts are DE/FR first with English on request.
+- Text-only appliance: voice-mode prompt, image generation and image editing are
+  pinned off, and all static presets declare `vision: false` (enforced by the web
+  interface; Open WebUI 0.13.3 still forwards API image parts).
+- DE/FR RAG recipes: `source_prompt` renamed to `system_prompt` and replaced by the
+  DEVICE-used DE prompt with Knowledge tool guidance (UUID `file_id`, exact-term grep,
+  retry, table of contents vs. article text) plus a page-number rule, and a French
+  equivalent; the README says to paste it and not to clone a translation role.
+- F-009 tooling: offline `bc250 advanced benchmark rescore` scores frozen use-case
+  responses twice with the live scoring function (shared `usecase_acceptance`),
+  checks determinism and expected changes, and writes a neutral ledger template;
+  `adjudication-summary` validates the filled ledger and summarizes it.
+- H1: both translation benchmark paths count only `stop` as a completed
+  translation; a missing or unknown finish reason records
+  `unverified-completion` and cannot PASS.
+- F-010 research arm: `bc250 advanced benchmark usecase --json-mode off|json|schema`
+  sends Ollama `format` (JSON mode or schema) for `strict_json` cases only, and
+  optional `expected_json_fields` scores field-level correctness separately from
+  raw-JSON syntax. The default request is unchanged.
+- Record `0.20.0-6` as DEVICE-accepted with documented limitations (DEC-056);
+  currentize README, TLDR, INSTALLATION and Open WebUI status.
+- C3: the translation filter also refuses request-metadata `files` and an
+  `<attached_files>` block replayed into user text. Open WebUI 0.13.3 removes
+  `messages[].files` before filters run, so such API references are ignored
+  and never reach the model; documented as a limitation with
+  normalization-aware tests.
+- D7: document that a stopped translation is shown as finished because Open
+  WebUI skips filter outlets on cancel.
+- B2: `bc250 health` and `bc250 maintenance status` warn when a managed
+  document corpus exists and `owui-backup-documents.timer` is not enabled;
+  timers are still never enabled by an upgrade (bounded
+  maintenance-companion thaw/refreeze).
+- Remove WIP-era release-state assertions from the upstream-runtime contract
+  test; release identity consistency stays with the documentation contract.
+  The stale check failed the advisory CI report after 0.20.0-6 finalization.
+- Escape scriptlet names in spec comments (`macro-in-comment`) and add
+  narrow rpmlint filters for the private rpm-state transaction marker
+  (`%pre install`, `%posttrans rm`, `%postun rm`).
+- Correct the third-party notice to the shipped governor v0.4.15 commit and
+  add a regression test binding the notice to the runtime pin.
+- Currentize 0.20.0-6 status wording in README, TLDR and INSTALLATION; mark
+  the Ollama 0.40.15 lane-settings review as open rather than performed.
+
+## 0.20.0-6 - 2026-11-09 (DEVICE accepted 2026-11-10 with limitations, DEC-056)
 
 - Stage Open WebUI 0.13.3 (OCI index digest pinned), including the upstream
   escaped-punctuation `grep_knowledge_files` fix (#33936, `ad95407`). Retain

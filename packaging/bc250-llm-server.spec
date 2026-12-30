@@ -9,8 +9,8 @@
 %global bc250_units ollama.service ollama-task.service ollama-embedding.service ollama-agent.service cyan-skillfish-governor-smu.service owui-backup-config.timer owui-backup-users.timer owui-backup-documents.timer owui-prune.timer owui-warmup.timer bc250-night-shutdown.timer bc250-enable-wol.service
 
 Name:           bc250-llm-server
-Version:        0.20.0
-Release:        6%{?dist}
+Version:        0.21.0
+Release:        1%{?dist}
 Summary:        Local LLM server integration for AMD BC-250 hardware
 License:        GPL-2.0-only AND MIT
 URL:            https://github.com/Kieni1/amd-bc-250-llm
@@ -139,8 +139,8 @@ python3 scripts/install-manifest.py \
   --define "bashcompletiondir=%{_datadir}/bash-completion/completions"
 
 %pre
-# %posttrans receives the same count on installation and upgrade. Carry the
-# transaction kind from %pre via a private, disposable rpm-state marker.
+# %%posttrans receives the same count on installation and upgrade. Carry the
+# transaction kind from %%pre via a private, disposable rpm-state marker.
 bc250_tx_dir=/var/lib/rpm-state/bc250-llm-server
 install -d -m 0700 "$bc250_tx_dir"
 if [ "$1" -gt 1 ]; then
@@ -506,6 +506,38 @@ fi
 %ghost %dir %attr(0700,root,root) /var/backups/bc250-llm-server/rollback/openwebui
 
 %changelog
+* Wed Dec 30 2026 Kieni1 <213498859+Kieni1@users.noreply.github.com> - 0.21.0-1
+- Withhold failed translation checks and recognize DE/FR administrative wording, nouns and letter openings.
+- Check Deep attachment access and extracted length before eviction.
+- Let Deep wait for running requests and read attachments from temporary chats.
+- Handle version polls at night, compare Mesa versions and explain Knowledge recovery.
+- Bound saved prompt caches and check lane overrides and Mesa versions.
+- Limit chat attachments and retain longer Office prompt prefixes.
+- Correct Gemma reasoning metadata and align benchmark controls.
+- Handle idle browser renewals, proxy sockets and midnight power retries.
+- Keep optional credential creation separate from installation verification.
+- Disable Canvas and Artifacts and refresh shell completion and guidance.
+- Distinguish Friday dates from francs and normalize shared percentage ranges.
+- Target Python 3.14 for Ruff and clarify recovery after interrupted edits.
+- Verify managed Knowledge ownership, document fidelity and retrieval evidence.
+- Resume pending uploads, verify adoption and review sparse pages.
+- Preserve raw admin models and accept equivalent Swiss DE/FR units.
+- Revise Office prompts, response checks and Deep admission.
+- Verify translation display parity and add matched document comparisons.
+- Target Fedora 45, Open WebUI 0.14.3 and Tika 4.3.0-full.
+- Update system model configuration, credential handling and runtime recovery.
+- Add opt-in MiniCPM5, Hy-MT3 and Qwen3.6 experiments and Hy-MT3 translation prompts.
+- Pin Ollama 0.40.26 and expose active main/task models during development.
+- Restrict active user counts to admins and retain Easter eggs.
+
+* Wed Nov 11 2026 Kieni1 <213498859+Kieni1@users.noreply.github.com> - 0.20.0-7
+- Office presets carry their exact production system prompt (DE/FR first, Swiss Standard German spelling); FR-DE translation output uses ss deterministically; candidate prompts and an A/B benchmark path are added without changing production.
+- Office - Generalist leaves production: its preset and raw record are removed by apply, and its Nemotron weights become an admin-only experiment; the old registration is purgeable as retired.
+- Refuse translation attachments on the surfaces that survive Open WebUI 0.13.3 normalization and document the upstream limitations for per-message API files and stopped translations.
+- Pin a text-only Open WebUI interface (no voice prompt, image generation or vision, German UI, Office - Standard default, no suggestions, Notes/status/analytics off, compaction off).
+- Warn when managed documents lack an enabled backup timer; idle browser tabs defer night power for at most two hours.
+- Add strict-JSON, offline rescoring/adjudication and stricter translation completion support to the benchmarks; fix the stale advisory test, rpmlint warnings and the governor license notice.
+- Write preset descriptions and translation notices in plain German and French and print the repair command on Open WebUI drift.
 * Mon Nov 09 2026 Kieni1 <213498859+Kieni1@users.noreply.github.com> - 0.20.0-6
 - Pin Open WebUI 0.13.3 including the upstream escaped Knowledge grep fix, Ollama 0.40.15 and Cyan Skillfish governor 0.4.15 with its udev/device service binding; preserve kernel and production role policies.
 - Keep Open WebUI Automations and Calendar disabled at bootstrap and in persisted desired state.

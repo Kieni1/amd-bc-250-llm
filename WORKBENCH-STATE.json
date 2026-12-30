@@ -1,45 +1,38 @@
 {
   "build_authority": {
-    "local": "scripts/ci-local.sh or matching Fedora 44 execution for reproduction/debug only",
-    "primary": "GitHub Actions / Fedora 44",
+    "local": "scripts/ci-local.sh or matching Fedora 45 execution for reproduction/debug only",
+    "primary": "GitHub Actions / Fedora 45",
     "selection_event": "workflow_dispatch",
     "selection_record": "release-selection.json",
     "workflow": ".github/workflows/build-rpm.yml"
   },
-  "current_batch": "0.20.0-6 SOURCE finalization 2026-11-09: pin OWUI 0.13.3, Ollama 0.40.15, governor 0.4.15; add administrator-private DE/FR test RAG recipes without collection identities; defer genuine API/GUI C3 and chat-level Knowledge isolation to exact-RPM DEVICE.",
+  "current_batch": "0.21.0-1 final source candidate, 2026-12-30. Fedora 45, Open WebUI 0.14.3, Tika 4.3.0-full, Ollama 0.40.26, three optional experiments, translation dispatch and development visibility.",
   "history": {
     "note": "Detailed reconstruction/GFX history is intentionally not active state. Compact rationale is retained under development/handovers/archive and Git history."
   },
   "kind": "release-workbench",
   "long_term": {
     "change_discipline": "separate cleanup from runtime/model upgrades and measure complexity before adding new harnesses",
-    "direction": "Stock-first private DE/FR office AI appliance. Exact 0.20.0-3 remains SOURCE/BUILD/DEVICE accepted with Open WebUI 0.12.5, Ollama 0.40.13, Tika 4.2.0 and normal stock hardware policies. Exact 0.14.1-1.13 remains a historical accepted predecessor, not the current upgrade baseline.",
+    "direction": "Stock-first private DE/FR office AI appliance. Exact 0.20.0-6 is SOURCE/BUILD/DEVICE accepted with Open WebUI 0.13.3, Ollama 0.40.15, Tika 4.2.0 and governor 0.4.15, with documented C3/D7 translation limitations; 0.20.0-3 is the previous accepted package.",
     "testing": "retain behavior coverage and exact regressions; block predictable Ruff/ShellCheck/rpmlint defects in the release candidate gate, keep the broad behavioral suite module-isolated/advisory, and bind device acceptance to the exact selected GitHub RPM"
   },
   "next_work": {
-    "current_batch": "0.20.0-6 SOURCE complete: pinned OWUI/Ollama/governor, opt-in DE/FR testing recipes only, no production model or K6 change.",
-    "integration": "Retain accepted Standard/Documents/Deep/Translation/task/embedding controls, corrected manager-owned AtomicChat Generalist acquisition, Ornith Agent policy and Qwen think=true Advanced control. Maintenance now reuses the protected package Open WebUI credential instead of creating a second inline key; MTP/OCR remain specialist opt-in paths.",
-    "next_batch": "Authoritative Fedora 44 GitHub selected workflow_dispatch BUILD, then exact-RPM DEVICE: 0.12.5->0.13.3 database migration/rollback, escaped punctuation and per-language live Knowledge scope, C3 translation API+browser attachment refusal, K6, Ollama Vulkan/embedding cold loads and governor service device alias; keep private corpus outside source."
+    "current_batch": "No production model replacements. Revised Office presets, translation protection, native Documents questions and matched K6 comparisons. Preserve lane topology.",
+    "next_batch": "Await owner selection for the Fedora 45 build on GitHub Actions. Revisit raw model grants before deployment."
   },
   "release": {
-    "baseline_nvr": "bc250-llm-server-0.20.0-5",
-    "candidate_nvr": "bc250-llm-server-0.20.0-6",
-    "fedora": "44",
+    "fedora": "45",
     "name": "bc250-llm-server",
-    "nvr": "bc250-llm-server-0.20.0-6",
-    "rpm_release": "6",
-    "state": "source-finalized-build-device-pending",
-    "version": "0.20.0"
+    "rpm_release": "1",
+    "version": "0.21.0",
+    "baseline_nvr": "bc250-llm-server-0.20.0-7",
+    "candidate_nvr": "bc250-llm-server-0.21.0-1",
+    "nvr": "bc250-llm-server-0.21.0-1",
+    "state": "source-finalized-build-device-pending"
   },
   "schema": 2,
   "validation": {
-    "device_acceptance": "0.20.0-3 remains last fully DEVICE-accepted release; 0.20.0-5 installed provisionally with bounded K6/Agent/document checks and Block 33 C3 API FAIL; 0.20.0-6 DEVICE NOT_TESTED.",
-    "device_baseline": "Exact 0.20.0-3 is accepted SOURCE/BUILD/DEVICE: 0.14.1-1.13 upgrade predecessor proved, repeated convergence/idempotence, reboot persistence, 62 OK / 0 WARN / 0 FAIL, Tika normal operator, canonical topology. New 0.20.0-5 DEVICE acceptance pending.",
-    "package_critical": "0.20.0-6 source package critical checks verified at module level, composite final rerun interrupted before its last module; independently retested qualification module PASS.",
-    "release_preflight": "0.20.0-6 local release-critical preflight 27 PASS; GitHub/Fedora authoritative BUILD requires separate frozen commit and blocking CI lint.",
-    "rpm_package_check": "0.20.0-6 is a distinct SOURCE candidate; do not reuse 0.20.0-5 GitHub/DEVICE evidence or publish altered 0.20.0-5 RPM bytes.",
-    "source0_smoke": "0.20.0-6 SOURCE finalized as archive for GitHub Source0/spec freeze; actual selected Git commit, SRPM rebuild and BUILD artifact provenance not established.",
-    "source_checks": "0.20.0-6 exact-source local preflight: 27/27 PASS. Package-critical: earlier complete 169/169 PASS before final documentation edit; final composite rerun passed seven modules and stalled at the last module under runner limit; qualification module separately 17/17 PASS. Changed-surface review/recipe 31 PASS, documentation/Open WebUI/recipe 79 PASS before final wording correction. No CI lint/Fedora BUILD/DEVICE evidence claimed.",
-    "static_lint": "Ruff/ShellCheck are blocking release-candidate checks and must be executed for the finalized exact source in an appropriate environment. Prior-run test results do not transfer."
+    "device_acceptance": "0.20.0-6 remains the last accepted release (DEC-056). 0.20.0-7 built and installed, partial evidence preserved, formal acceptance skipped by owner.",
+    "rpm_package_check": "0.21.0-1 candidate only, do not reuse prior release evidence."
   }
 }
