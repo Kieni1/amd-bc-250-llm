@@ -38,6 +38,7 @@ from benchmark_common import (
     result_record,
     semantic_identifier_equivalent,
     semantic_invoice_identifiers,
+    translation_completion_state,
     translation_modality_mismatch,
     translation_preservation_ok,
     write_benchmark_metadata,
@@ -211,8 +212,8 @@ def normalized_model_id(value: str) -> str:
 def active_owui_model_map(client: JsonClient) -> dict[str, str]:
     """Return only the active preset -> base-model mapping needed by benchmarks."""
     exported = require_list(
-        client.get("/api/v1/models/export"),
-        "Open WebUI model export",
+        client.get("/api/v1/models/all"),
+        "Open WebUI saved models",
     )
     mapping: dict[str, str] = {}
     for item in exported:
@@ -509,7 +510,16 @@ def completed_response_text(result: dict[str, Any]) -> str:
         return ""
     for message in reversed(messages):
         if isinstance(message, dict) and message.get("role") == "assistant":
-            return str(message.get("content") or "")
+            content = str(message.get("content") or "")
+            rendered = "".join(
+                part.get("text") or "" for item in message.get("output") or []
+                if isinstance(item, dict) and item.get("type") == "message"
+                for part in item.get("content") or []
+                if isinstance(part, dict) and part.get("type") == "output_text"
+            )
+            if not rendered or rendered != content:
+                raise Failure("Open WebUI finalized content and displayed output differ or are missing")
+            return rendered
     return ""
 
 
@@ -528,6 +538,13 @@ def finalized_plain_chat(
     if not raw_content:
         raise Failure("Open WebUI chat completion returned no assistant content")
     message_id = str(uuid.uuid4())
+    # Preserve a provider envelope if present. Otherwise exercise the same
+    # output_text representation used by an OWUI saved chat.
+    choice = raw["choices"][0]
+    output = raw.get("output") or choice["message"].get("output") or [
+        {"type": "message", "role": "assistant", "status": "completed",
+         "content": [{"type": "output_text", "text": raw_content}]}
+    ]
     completed = require_object(
         client.post(
             "/api/chat/completed",
@@ -535,7 +552,9 @@ def finalized_plain_chat(
                 "model": model,
                 "messages": [
                     {"role": "user", "content": text},
-                    {"role": "assistant", "content": raw_content},
+                    {"role": "assistant", "id": message_id, "content": raw_content,
+                     "output": output, "finish_reason": response_finish_reason(raw),
+                     "usage": raw.get("usage") or choice["message"].get("usage") or {}},
                 ],
                 "id": message_id,
                 "chat_id": "",
@@ -737,6 +756,37 @@ def rag_turns() -> list[tuple[str, list[str]]]:
     ]
 
 
+def rag_fact(value, text):
+    pattern = {"six": r"(?:six|6)\s+months", "30": r"30\s+days"}.get(value, re.escape(value))
+    return bool(re.search(r"(?<![\w-])(?<!\d[.,])" + pattern + r"(?![\w-])", text, re.IGNORECASE))
+
+
+def cited_evidence(result, text, file_id, required):
+    sources = result.get("sources") or result.get("citations")
+    if not isinstance(sources, list) or not file_id:
+        return False
+    references = re.findall(r"\[(\d+)(?:#(\d+))?\]", text)
+    evidence = []
+    for number, paragraph in references:
+        if not 1 <= int(number) <= len(sources):
+            return False
+        row = sources[int(number) - 1]
+        if not isinstance(row, dict):
+            return False
+        passages, metadata = row.get("document"), row.get("metadata")
+        if not isinstance(passages, list) or not isinstance(metadata, list) or len(passages) != len(metadata):
+            return False
+        indices = [int(paragraph) - 1] if paragraph else range(len(passages))
+        for i in indices:
+            if not 0 <= i < len(passages) or not isinstance(metadata[i], dict) or not isinstance(passages[i], str):
+                return False
+            source = row.get("source") or {}
+            if not isinstance(source, dict) or (metadata[i].get("file_id") or source.get("id")) != file_id:
+                return False
+            evidence.append(passages[i])
+    return all(any(rag_fact(value, passage) for passage in evidence) for value in required)
+
+
 def run_owui_rag_case(
     client: JsonClient,
     paths: Any,
@@ -762,12 +812,15 @@ def run_owui_rag_case(
             result = chat(client, model, kb_id, messages)
             wall = time.monotonic() - started
             text = response_text(result)
-            fact_ok = all(value.casefold() in text.casefold() for value in required)
-            source_ok = bool(source_meta(result))
-            archive_leak = "CACHE-ZH-1204" in text
-            ok = fact_ok and source_ok and not archive_leak
+            fact_ok = all(rag_fact(value, text) for value in required)
+            source_ok = cited_evidence(result, text, file_id, required)
+            archive_leak = "cache-zh-1204" in text.casefold()
+            completed = response_finish_reason(result) == "stop"
+            ok = fact_ok and source_ok and not archive_leak and completed
             failures += int(not ok)
             failure_kinds: list[str] = []
+            if not completed:
+                failure_kinds.append("incomplete")
             if not fact_ok:
                 failure_kinds.append("answer")
             if not source_ok:
@@ -787,6 +840,7 @@ def run_owui_rag_case(
                         "answer": fact_ok,
                         "citation": source_ok,
                         "no_archive_leak": not archive_leak,
+                        "complete": completed,
                     },
                     metrics={"wall_s": wall, **usage_row(result)},
                     setting=label,
@@ -825,6 +879,7 @@ def cmd_owui_translation(args: argparse.Namespace) -> int:
     )
     shutil.copy2(fixture, paths.fixtures_dir / fixture.name)
     failures = 0
+    delivered_ok = withheld_bad = withheld_good = 0
     try:
         for case in cases:
             direction = (str(case["source_language"]), str(case["target_language"]))
@@ -838,10 +893,16 @@ def cmd_owui_translation(args: argparse.Namespace) -> int:
             wall = time.monotonic() - started
             raw_content = response_text(result)
             finish_reason = response_finish_reason(result)
+            completion = translation_completion_state(finish_reason)
+            usage = result.get("usage") or {}
+            if any(isinstance(usage.get(key), (int, float)) and usage[key] >= 2048
+                   for key in ("completion_tokens", "output_tokens", "eval_count")):
+                completion = "truncated"
+            completion_failure = {"truncated": "truncated-output", "unverified": "unverified-completion"}.get(completion)
             raw_ok, raw_failure_kinds = owui_translation_checks(raw_content, case)
-            if finish_reason in {"length", "max_tokens"}:
+            if completion_failure:
                 raw_ok = False
-                raw_failure_kinds = list(dict.fromkeys([*raw_failure_kinds, "truncated-output"]))
+                raw_failure_kinds = list(dict.fromkeys([*raw_failure_kinds, completion_failure]))
             final_ok, final_failure_kinds = owui_translation_checks(content, case)
             raw_semantic_detail = owui_translation_modality_detail(case, raw_content)
             withheld = translation_withheld(content)
@@ -870,10 +931,15 @@ def cmd_owui_translation(args: argparse.Namespace) -> int:
                 guard_outcome = "not-triggered"
                 delivered_translation = True
 
-            if finish_reason in {"length", "max_tokens"}:
+            if completion_failure:
                 ok = False
-                failure_kinds = list(dict.fromkeys([*failure_kinds, "truncated-output"]))
-                guard_outcome = "quality-fail-truncated"
+                failure_kinds = list(dict.fromkeys([*failure_kinds, completion_failure]))
+                guard_outcome = (
+                    "quality-fail-truncated" if completion == "truncated" else "quality-fail-unverified-completion"
+                )
+            delivered_ok += int(delivered_translation and ok)
+            withheld_bad += int(withheld and not raw_ok)
+            withheld_good += int(withheld and raw_ok)
             failures += int(not ok)
             append_result(
                 paths.results_jsonl,
@@ -903,6 +969,7 @@ def cmd_owui_translation(args: argparse.Namespace) -> int:
                     final_semantic_detail=final_semantic_detail,
                     product_guard=guard_outcome,
                     delivered_translation=delivered_translation,
+                    successful_delivery=delivered_translation and ok,
                     outlet_finalized=True,
                     completed_message_id=str(completed.get("id") or result.get("id") or ""),
                     role=role,
@@ -928,6 +995,10 @@ def cmd_owui_translation(args: argparse.Namespace) -> int:
         )
         finish(paths, "owui-translation")
         return 1
+    delivery = {"cases": len(cases), "successful_delivery": delivered_ok,
+                "withheld_failed_checks": withheld_bad, "withheld_passing_checks": withheld_good}
+    (paths.root / "translation-delivery.json").write_text(json.dumps(delivery, indent=2) + "\n", encoding="utf-8")
+    print(f"Translation delivery: {delivery}")
     finish(paths, "owui-translation")
     return 3 if failures else 0
 
@@ -1241,7 +1312,7 @@ def current_sysctx() -> str:
     values = [
         line.split("=", 1)[1]
         for line in output.splitlines()
-        if line.startswith("RAG_SYSTEM_CONTEXT=")
+        if line.startswith("RETRIEVAL_SYSTEM_CONTEXT=")
     ]
     return values[-1] if values else ""
 
@@ -1265,7 +1336,7 @@ def sysctx_restoration_matches(original: str, restored: str) -> bool:
 def set_sysctx(value: str, url: str) -> None:
     SYSCTX_DROPIN.parent.mkdir(parents=True, exist_ok=True)
     SYSCTX_DROPIN.write_text(
-        f"[Container]\nEnvironment=RAG_SYSTEM_CONTEXT={value}\n",
+        f"[Container]\nEnvironment=RETRIEVAL_SYSTEM_CONTEXT={value}\n",
         encoding="utf-8",
     )
     os.chmod(SYSCTX_DROPIN, 0o644)
@@ -1274,7 +1345,7 @@ def set_sysctx(value: str, url: str) -> None:
     wait_owui(url)
     actual = current_sysctx().casefold()
     if actual != value.casefold():
-        raise Failure(f"RAG_SYSTEM_CONTEXT expected={value} actual={actual or 'missing'}")
+        raise Failure(f"RETRIEVAL_SYSTEM_CONTEXT expected={value} actual={actual or 'missing'}")
 
 
 def cmd_owui_system_context(args: argparse.Namespace) -> int:
@@ -1414,7 +1485,7 @@ def main() -> int:
 
     system_context = sub.add_parser(
         "owui-system-context",
-        help="root-only false/true RAG_SYSTEM_CONTEXT A/B with restoration",
+        help="root-only false/true RETRIEVAL_SYSTEM_CONTEXT A/B with restoration",
     )
     add_owui(system_context)
     system_context.add_argument("model")
