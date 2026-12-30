@@ -1,4 +1,36 @@
-> **2026-11-09, current candidate:** `0.20.0-6` SOURCE selected/finalized for GitHub/Fedora 44 BUILD. New runtime pins: Open WebUI 0.13.3, Ollama 0.40.15, governor 0.4.15. Admin-private DE/FR RAG testing recipes are examples only; no production roles, retrieval defaults or corpus contents are changed. **Authoritative BUILD and exact-RPM DEVICE acceptance: pending.** The installed `0.20.0-5` has bounded provisional DEVICE checks, not full acceptance; `0.20.0-3` remains last fully accepted DEVICE release. The preceding 0.20.0-5/0.20.0-4 matrix entries are historical to those bytes.
+# BC-250 validation matrix
+
+Current release identity: `bc250-llm-server-0.21.0-1` — source candidate based on `0.20.0-7`. The last accepted package is `bc250-llm-server-0.20.0-6` (DEC-056).
+
+The combined candidate targets Fedora 45, Ollama 0.40.26, Open WebUI 0.14.3 and Tika 4.3.0-full.
+Check one upgrade with retained chat history and the saved administrator key.
+Confirm active model visibility as an ordinary user, title/tag generation on
+11435, K6 retrieval on 11437, Tika Markdown extraction and empty-file rejection.
+Repeat convergence and check that additional operator registrations survive.
+
+> **2026-12-28** · `0.21.0-1` development candidate. The `0.20.0-7` build passed and was installed. Partial device evidence is preserved. The owner skipped formal acceptance.
+
+> **2026-11-10, accepted:** `0.20.0-6` DEVICE accepted with documented limitations (DEC-056). Evidence is DEVICE-held; neutral archive names are in the sidechat handovers of 2026-11-10.
+
+| 0.20.0-6 area | DEVICE result | Notes |
+|---|---|---|
+| BUILD | PASS | GitHub run `42671454649`, blocking gates green; no `release-selection.json`; installed bytes not re-hashed against CI on DEVICE |
+| Upgrade / convergence | PASS | `0.20.0-5 → 0.20.0-6`, `bc250 install` with Open WebUI 0.12.5 → 0.13.3 snapshot; `verify` 62 OK / 0 WARN / 0 FAIL, second pass clean |
+| Open WebUI 0.13.3 | PASS | Digest matches pin; no desired-state drift; Automations/Calendar disabled; K6 / 1500 / 200 / dense / threshold 0; Tika reachable |
+| Ollama 0.40.15 | PASS | Main/task/embedding lanes; bounded generation; GPU-resident; Jina embedding; Agent inactive |
+| Governor 0.4.15 | PASS | udev `SYSTEMD_ALIAS`, `BindsTo=`/`After=` ordering, 350–1850 MHz |
+| C3 translation attachments | Limitation | `messages[].files` accepted on both roles (upstream discards it before filters; never reaches the model); top-level `files`/`sources` and browser refused |
+| D4 Knowledge grep | REVIEW | Escaped/literal queries give grounded answers; structured grep-result match not shown |
+| D5 DE/FR presets | REVIEW | Gold subset: 8/8 semantic and source PASS, 7/8 PDF page PASS, 1 DE page REVIEW; live scope evidenced 1/8; mechanical literal score 3/8 |
+| D6 supersession | PASS | Disposable root: old revision not retrieved or cited; repeat ingest idempotent |
+| D7 stopped translation | Limitation | Partial text shown as finished; Open WebUI skips outlets on cancel |
+| D8 reboot | PASS | After `bc250 install`; services, lanes, governor alias, K6 and stored preset bindings survive |
+| D9 maintenance | PASS | Prune `DRY_RUN=1` no deletion; two backups, second skips |
+| B2 timer | PASS | `owui-backup-documents.timer` enabled and active, other five timers unchanged; scheduled 18:05 run observed (unchanged corpus verified and skipped, `owui-maintenance@backup-documents.service` Result=success); temporary test override removed, packaged schedule confirmed |
+| R2 strict JSON | Research | 18/18 raw exact-field JSON on a small synthetic fixture only; `0.20.0-7` adds `usecase --json-mode` and `expected_json_fields` for the real office cases |
+| R1 evaluator | Open | 26 classification changes and EN R2 unsigned; `0.20.0-7` adds offline `rescore` (determinism, expected-change check, ledger template) and `adjudication-summary` |
+
+> **2026-11-09, historical candidate:** `0.20.0-6` SOURCE selected/finalized for GitHub/Fedora 44 BUILD. New runtime pins: Open WebUI 0.13.3, Ollama 0.40.15, governor 0.4.15. Admin-private DE/FR RAG testing recipes are examples only; no production roles, retrieval defaults or corpus contents are changed. **Authoritative BUILD and exact-RPM DEVICE acceptance: pending.** The installed `0.20.0-5` has bounded provisional DEVICE checks, not full acceptance; `0.20.0-3` remains last fully accepted DEVICE release. The preceding 0.20.0-5/0.20.0-4 matrix entries are historical to those bytes.
 
 | 0.20.0-6 requirement | SOURCE status | BUILD / DEVICE gate |
 |---|---|---|
@@ -12,9 +44,7 @@
 
 > **Historical 2026-11-09 prior runtime WIP (superseded by current 0.20.0-6 SOURCE above):** OWUI 0.13.3, Ollama 0.40.15 and governor 0.4.15 were staged before selecting Release 6; Fedora BUILD and DEVICE qualification remain pending. Provisional 0.20.0-5 K6 configuration/direct retrieval observations remain separate. Legacy validation entries below are historical to their named source and RPM identities.
 
-# BC-250 validation matrix — accepted 0.20.0-3, frozen 0.20.0-4 SOURCE, finalized 0.20.0-5 SOURCE
-
-Current release identity: `bc250-llm-server-0.20.0-6` — **SOURCE selected/finalized** (DEC-055) and recorded in VERSION/spec/release-contract/WORKBENCH-STATE. It is not yet built, selected or DEVICE-accepted. The earlier `0.20.0-4` SOURCE is frozen and superseded without BUILD/DEVICE acceptance.
+## Earlier validation history
 
 The exact `0.20.0-3` predecessor is SOURCE/BUILD/DEVICE accepted. Its acceptance established upgrade from accepted 1.13, first and second convergence, reboot persistence, health/verify (62 OK, 0 WARN/FAIL), canonical topology and normal-operator Tika smoke. No replay of historical 1.13→0.20.0-3 qualification is required. A changed candidate requires new BUILD/DEVICE evidence.
 

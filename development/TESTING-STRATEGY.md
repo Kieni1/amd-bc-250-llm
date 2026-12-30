@@ -34,7 +34,7 @@ When the user explicitly asks to **prepare the release**, close the intended sou
 
 ### Finalize/release
 
-When the user explicitly asks to **finalize/release**, run the package-defined blocking SOURCE/release gates in the appropriate environment, generate the authoritative source/changed-files/patch artifacts, and verify their integrity/round-trip once. GitHub/Fedora 44 remains authoritative for BUILD evidence, and exact-RPM DEVICE evidence remains separate.
+When the user explicitly asks to **finalize/release**, run the package-defined blocking SOURCE/release gates in the appropriate environment, generate the authoritative source/changed-files/patch artifacts, and verify their integrity/round-trip once. GitHub/Fedora 45 remains authoritative for BUILD evidence, and exact-RPM DEVICE evidence remains separate.
 
 A useful rule is: **focused tests prove the change; integration checks prove source coherence; artifact checks prove release representation; GitHub proves the build; DEVICE proves the installed product.** Do not duplicate the same fact at every layer without a concrete regression reason.
 

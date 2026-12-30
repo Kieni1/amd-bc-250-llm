@@ -6,14 +6,14 @@ Primary:
 
 ```text
 GitHub Actions
-Fedora 44 container/build environment
+Fedora 45 container/build environment
 explicit `workflow_dispatch` run selected as release authority
 ```
 
 Secondary:
 
 ```text
-local Fedora 44 reproduction/debugging
+local Fedora 45 reproduction/debugging
 ```
 
 Push/PR builds are CI evidence. They are not automatically the selected release artifact.
