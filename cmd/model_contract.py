@@ -29,6 +29,11 @@ EXPECTED_LANES = {
     "embedding": "embedding",
 }
 ALLOWED_PROVIDERS = {"ollama", "ollama-hf"}
+TRANSLATION_PROFILES = {
+    "hy-mt3-explicit-direction-v1",
+    "index-translate-explicit-direction-v1",
+    "translate-gemma-explicit-direction-v1",
+}
 ALLOWED_REASONING = {"verified", "candidate", "unsupported"}
 ALLOWED_SOURCE_POLICY = {"tracking", "pinned"}
 ALLOWED_OWNERSHIP = {"bc250", "ollama", "provider", "none"}
@@ -248,7 +253,10 @@ def validate_model_catalog_document(
             )
         if capabilities.get("embedding_profile") and category != "embedding":
             raise ModelContractError(f"{context}: embedding_profile is only valid for embedding models")
-        if capabilities.get("translation_profile") and "generation" not in benchmark_values:
+        translation_profile = capabilities.get("translation_profile")
+        if translation_profile is not None and translation_profile not in TRANSLATION_PROFILES:
+            raise ModelContractError(f"{context}: unsupported translation_profile {translation_profile!r}")
+        if translation_profile and "generation" not in benchmark_values:
             raise ModelContractError(
                 f"{context}: translation_profile requires generation benchmark support"
             )
@@ -414,7 +422,7 @@ def required_baseline_model_ids(
                 if not isinstance(identity, str):
                     raise ModelContractError(f"{roles}: invalid base_model_id")
                 result.add(normalize_model_id(identity))
-    for section, setting in (("task", "TASK_MODEL"), ("embedding", "RAG_EMBEDDING_MODEL")):
+    for section, setting in (("task", "SYSTEM_MODEL"), ("embedding", "RAG_EMBEDDING_MODEL")):
         entry = desired_document.get(section)
         if not isinstance(entry, dict) or not isinstance(entry.get(setting), str):
             raise ModelContractError(f"{desired}: {section}.{setting} must be a model id")

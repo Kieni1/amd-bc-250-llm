@@ -1540,6 +1540,24 @@ def required_baseline_model_ids() -> frozenset[str]:
     return _REQUIRED_BASELINE_CACHE[key]
 
 
+def registration_marker(runtime: Path) -> Path:
+    return runtime.with_name(f".{runtime.name}.registration-pending")
+
+
+def begin_registration(runtime: Path) -> None:
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    registration_marker(runtime).mkdir(mode=0o700, exist_ok=True)
+
+
+def complete_registration(runtime: Path, host: str, name: str) -> None:
+    # A previous registration can keep its name after a failed create.
+    # Only a successful create and read-back can commit this operation.
+    current = registered_models(host)
+    if current is None or name not in current:
+        raise ModelError(f"cannot confirm Ollama registration of {name} on {host}")
+    registration_marker(runtime).rmdir()
+
+
 def inspect_model_state(
     defaults: dict,
     model: dict,
@@ -1578,6 +1596,8 @@ def inspect_model_state(
 
     if model["provider"] == "download-only":
         registration_status = "not applicable"
+    elif runtime is not None and registration_marker(runtime).exists():
+        registration_status = "drift"
     elif registrations is None:
         registration_status = "unavailable"
     elif model["name"] in registrations:
@@ -2110,6 +2130,8 @@ def apply_models(defaults: dict, models: list[dict], args: argparse.Namespace) -
                         "remote Ollama-managed models do not accept source overrides"
                     )
                 runtime_template = inspection.runtime_modelfile or model["template"]
+                if force_download or inspection.modelfile_status != "current":
+                    begin_registration(runtime_template)
                 template_changed = write_runtime_modelfile(
                     model["template"], model, None, runtime_template
                 )
@@ -2134,12 +2156,14 @@ def apply_models(defaults: dict, models: list[dict], args: argparse.Namespace) -
                     template_changed=template_changed,
                 )
                 print(f"    registration drift: {reason}; reconciling")
+                begin_registration(runtime_template)
                 result = run_as_ollama(
                     [ollama_bin, "create", model["name"], "-f", str(runtime_template)],
                     {"HOME": "/var/lib/ollama", "OLLAMA_HOST": host},
                 )
                 if result.returncode != 0:
                     raise ModelError("ollama create failed")
+                complete_registration(runtime_template, host, model["name"])
                 if registrations is not None:
                     registrations.add(model["name"])
                 remove_hf_backing_registration(ollama_bin, host, model)
@@ -2248,6 +2272,8 @@ def apply_models(defaults: dict, models: list[dict], args: argparse.Namespace) -
                     raise ModelError(
                         f"checksum mismatch: got {checksum}, expected {expected}"
                     )
+                if model["provider"] != "download-only":
+                    begin_registration(inspection.runtime_modelfile or output.parent / model["modelfile"])
                 atomic_replace(staged, output)
                 ensure_file_permissions(output, 0, gid, 0o640)
                 write_state(metadata, model, checksum, gid)
@@ -2261,6 +2287,8 @@ def apply_models(defaults: dict, models: list[dict], args: argparse.Namespace) -
             runtime_template = inspection.runtime_modelfile or (
                 output.parent / model["modelfile"]
             )
+            if inspection.modelfile_status != "current":
+                begin_registration(runtime_template)
             template_changed = write_runtime_modelfile(
                 model["template"], model, output, runtime_template
             )
@@ -2292,12 +2320,14 @@ def apply_models(defaults: dict, models: list[dict], args: argparse.Namespace) -
                 template_changed=template_changed,
             )
             print(f"    registration drift: {reason}; reconciling")
+            begin_registration(runtime_template)
             result = run_as_ollama(
                 [ollama_bin, "create", model["name"], "-f", str(runtime_template)],
                 {"HOME": "/var/lib/ollama", "OLLAMA_HOST": host},
             )
             if result.returncode != 0:
                 raise ModelError("ollama create failed")
+            complete_registration(runtime_template, host, model["name"])
             if registrations is not None:
                 registrations.add(model["name"])
             consume_preupgrade_modelfile_provenance(model, runtime_template)
