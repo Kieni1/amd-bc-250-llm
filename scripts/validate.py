@@ -157,10 +157,12 @@ def check_version() -> None:
     changelog_match = re.search(
         r"^%changelog\s*$\n\*[^\n]* - (\S+)\s*$", spec, re.MULTILINE
     )
-    if not version:
-        fail("VERSION is empty")
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:[.](?:0|[1-9][0-9]*)){2}", version):
+        fail("VERSION must be MAJOR.MINOR.PATCH with no leading zeroes")
     elif version_match is None or version_match.group(1) != version:
         fail("VERSION and spec Version differ")
+    if not re.search(r"^Release:[ \t]+[1-9][0-9]*%\{\?dist\}$", spec, re.MULTILINE):
+        fail("RPM Release must be a positive integer followed by %{?dist}")
     if release_match is None or changelog_match is None:
         fail("spec Release or top changelog entry is malformed")
     elif changelog_match.group(1) != f"{version}-{release_match.group(1)}":
@@ -207,8 +209,8 @@ def check_release_contract() -> None:
         fail("release contract package.version differs from RPM spec Version")
     if expected_release != spec_value("Release"):
         fail("release contract package.rpm_release differs from RPM spec Release")
-    if str(package.get("fedora", "")) != "44":
-        fail("release contract Fedora target must remain 44")
+    if str(package.get("fedora", "")) != "45":
+        fail("release contract Fedora target must remain 45")
 
     runtime_values: dict[str, str] = {}
     for raw in runtime_lines:
@@ -277,7 +279,7 @@ def check_configuration() -> None:
     if gpu_usage.get("method") != "busy-flag":
         fail("packaged governor usage method must remain busy-flag")
     if gpu_usage.get("temp-read") != "sysfs":
-        fail("packaged governor v0.4.14 temperature source must be sysfs")
+        fail("packaged governor temperature source must be sysfs")
     points = governor.get("safe-points", [])
     if not any(
         isinstance(point, dict)
@@ -370,7 +372,10 @@ def check_dispatcher_and_runtime_contracts() -> None:
             'PAYLOAD_SHA256="${OLLAMA_PAYLOAD_SHA256:-${BC250_OLLAMA_PAYLOAD_SHA256:-}}"',
             'actual_sha256="$(sha256sum "$tmp"',
             'if [[ "$actual_sha256" != "$PAYLOAD_SHA256" ]]',
-            'tar --zstd -xf "$tmp" -C "$install_root"',
+            'tar --zstd -xf "$tmp" -C "$stage"',
+            'trap finish_runtime_update EXIT',
+            'mv -T -- "$stage/lib/ollama" "$install_root/lib/ollama"',
+            'mv -Tf -- "$stage/old-bin" "$install_root/bin/ollama"',
             'package_unit=/usr/lib/systemd/system/ollama.service',
             'ERROR: refusing to overwrite a custom Ollama service override',
             '[[ "$fragment" == "$package_unit" ]]',

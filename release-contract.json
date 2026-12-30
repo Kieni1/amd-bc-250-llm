@@ -32,10 +32,10 @@
     "release_selection_schema": "bc250.release-selection.v1"
   },
   "package": {
-    "fedora": "44",
+    "fedora": "45",
     "name": "bc250-llm-server",
-    "rpm_release": "6",
-    "version": "0.20.0"
+    "rpm_release": "1",
+    "version": "0.21.0"
   },
   "schema": "bc250.release-contract.v2",
   "validation": {

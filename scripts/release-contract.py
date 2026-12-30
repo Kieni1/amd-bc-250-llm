@@ -29,7 +29,7 @@ def get_field(data: dict, dotted: str) -> None:
 
 def print_plan() -> None:
     contract = load_contract()
-    print("producer: GitHub Actions / Fedora 44")
+    print("producer: GitHub Actions / Fedora 45")
     print("release authority: explicit selected workflow_dispatch run only")
     for index, stage in enumerate(contract["validation"]["stages"], start=1):
         print(f"{index}. {stage['id']} ({stage['description']})")
