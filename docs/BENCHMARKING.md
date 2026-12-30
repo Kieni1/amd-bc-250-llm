@@ -1,5 +1,15 @@
 # Benchmarking and package qualification
 
+Direct `rag-quality` requests use the same packaged sampler settings as
+use-case replay. An explicit thinking switch overrides the model policy.
+The suite retains its independent output budget. Compare JSONL
+`request_options` and effective `think_policy` across runs.
+
+
+MiniCPM5 use-case replay enables reasoning and defaults to 6144 output tokens
+within the 8192-token context. An explicit case budget takes precedence. The
+separate Structured comparison can still turn thinking off.
+
 The package deliberately separates three operator questions:
 
 - `bc250 verify`: is the appliance healthy now?
@@ -7,6 +17,16 @@ The package deliberately separates three operator questions:
 - `bc250 advanced revalidate`: does the configuration shipped by this package qualify on this BC-250?
 
 Revalidation does not choose settings. Tuning and A/B comparisons are explicit benchmark commands.
+
+## Hy-MT3 direct translation
+
+Select `exp-hy-mt3-7b-tencent-q4-k-m` for direct DE↔FR comparisons.
+The adapter sends one user message with the English target language and unmodified
+source text. Missing or unsupported directions stop the run. Auto mode requests
+`think=false`. The benchmark defaults to 2048 generated tokens and honors a
+case-specific `num_predict`. Check the recorded effective limit and thinking policy
+in CSV and JSONL before comparing against Translate-Gemma. The curated translation
+roles retain their own prompt and integrity checks.
 
 ## Office/RAG quality campaign foundation
 
@@ -171,6 +191,121 @@ and identifiers instead of globally deleting digit separators. Currency
 rendering differences (such as `CHF 319.50` versus `319,50 CHF`) are accepted
 only when currency code and numeric value agree. No raw response is rewritten.
 
+### Strict-JSON generation arms (F-010 research, from 0.20.0-7)
+
+```bash
+bc250 advanced benchmark usecase --fixture CASES.json --json-mode off|json|schema [MODEL ...]
+```
+
+`--json-mode` is a research control for `strict_json: true` cases only; prose
+cases always run unchanged. `off` (default) sends exactly the production
+request. `json` adds Ollama `format: "json"`. `schema` sends the case's
+`json_schema`, or a minimal object schema derived from `required_json_keys`;
+a strict case with neither stops the run before any inference. Each record
+stores the effective `json_mode` (`off`, `json`, `case-schema`,
+`derived-required-keys`), `checks.raw_json` and `metrics.json_fenced`.
+
+Optional per-case `expected_json_fields` (top-level key → expected value)
+adds field-level correctness: `metrics.json_fields_total` / `json_fields_matched`,
+and each mismatch fails acceptance. The response is parsed leniently for this
+score, so fenced output is still scored on content while `raw_json` records the
+syntax failure separately. Values compare by field: a single bare number by
+value (`1'200.50` = `1200.5`), currency amounts by code and value, dates,
+identifiers and other text exactly (case and whitespace folded). Declare
+expected values in the form the case requires. Run each arm into its own
+`--output-dir`. A syntax gain counts only if field correctness does not regress;
+these arms never change production roles or Modelfiles.
+
+## Documents comparisons in 0.21.0-1
+
+Compare `broader-jina-dense-k6-1500-200` with `hybrid-jina-k6-1500-200` using
+the same reviewed corpus, gold questions, Jina model and 1500/200 chunks.
+Use separate ranking exports and fresh indexes. Compare retrieval recall,
+correct source and revision, exact references and unsupported questions.
+The package default stays dense K6. Ranking evaluation consumes the supplied
+exports and never switches a live index.
+
+The ten named arms include Jina dense K6 at 1000/150, 1500/200 and 2000/250
+and hybrid K6 at 1000/150 and 1500/200. Keep historical K4 runs separate.
+Generate fresh summaries with recall at 1, 3, 5 and 6. A supported question needs
+all required evidence or a matching acceptable alternative. Page-specific evidence
+requires the same positive integer `page` on the ranked chunk. Exact values must
+occur in matching evidence. Conflicting passages fail the case. Recall alone
+measures the first relevant hit and cannot establish completeness.
+
+The three-turn Open WebUI contract fixture requires the correct identifier,
+duration units and responsible unit on the relevant turns. A completed response
+must cite the uploaded file and passages containing the facts. Unresolved numeric
+citations, stale references and truncated completions fail. Check the recorded
+answer and source metadata when diagnosing a failure. This check verifies
+evidence presence, not the meaning of every sentence.
+
+After freezing evidence, run the three generation settings on the same bundle.
+
+```bash
+for temperature in 0.3 0.5 1.0; do
+  bc250 advanced benchmark campaign fixed-replay --bundle FIXED-EVIDENCE.json \
+    --documents-temperature "$temperature" --output-dir "documents-$temperature" \
+    prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl
+done
+```
+
+This mode records the rendered Documents prompt and temperature, holds the
+generation cap constant and flags missing or incomplete answers. Inspect
+support for each claim, language, citation accuracy and refusal when evidence
+is absent. Record DE and FR usability separately as ready, needs editing or
+unusable. Production stays at 1.0 pending comparison.
+
+## System-prompt candidates (DEC-058, from 0.20.0-7)
+
+```bash
+bc250 advanced benchmark usecase --fixture /usr/share/bc250-llm-server/benchmark/usecase-prompt-candidates.json \
+  --output-dir control/
+bc250 advanced benchmark usecase --fixture /usr/share/bc250-llm-server/benchmark/usecase-prompt-candidates.json \
+  --system-prompts /usr/share/bc250-llm-server/benchmark/prompt-candidates.json --output-dir candidate/
+```
+
+`prompt-candidates.json` mirrors the revised Standard, Documents, Advanced
+and Deep Office presets. Each starts with the unmodified direct Ollama prompt.
+The separate Structured preset has its own output policy on the Qwen base.
+`--system-prompts` sends a matching model's candidate as the system message, which replaces
+its Modelfile `SYSTEM` exactly as an Open WebUI preset prompt does; other models are
+unchanged. Records store `effective_controls.system_prompt` (`modelfile` or
+`candidate:<id>`) and its SHA-256. `{{CURRENT_DATE}}` (YYYY-MM-DD) is rendered in prompts and
+case expectations. A case may declare `plain_text: true`, which fails Markdown headings and
+bold. The bundled DE/FR fixture covers formal email/letter address, an informal request that
+must stay informal, a prompt-injection line inside supplied context, and the date. Run the
+same fixture without and with `--system-prompts`, with repeats, and compare per language.
+The revised prompts are part of the unmerged candidate. Date cases are
+not meaningful for later offline `rescore`.
+
+## Offline evaluator rescoring and adjudication (F-009, from 0.20.0-7)
+
+```bash
+bc250 advanced benchmark rescore --responses FROZEN.jsonl --cases CASES.json \
+  [--expected-changes KEYS.json] [--review CASE_ID ...] [--output-dir DIR]
+bc250 advanced benchmark adjudication-summary --ledger LEDGER.json [--output-dir DIR]
+```
+
+`rescore` runs no inference. It scores each frozen use-case response (`case_id`,
+`model`, `response`, `done_reason`, prior `outcome` or `passed`) with the same
+`usecase_acceptance` function the live `usecase` benchmark uses, **twice**, and exits
+5 if the two passes differ. Records are keyed `CASE|MODEL|N` (N = occurrence order).
+With `--expected-changes` (a JSON list of keys, for example the recorded rescoring
+changes), it reports `missing` and `extra` changes and exits 3 unless they match
+exactly. Outputs: `rescore.jsonl`, `summary.json` (counts, transitions, source
+SHA-256 values) and `ledger-template.json` with one blank entry per changed,
+expected or `--review` case. No response text is copied into the outputs.
+
+The human adjudicator fills `verdict` (`AGREE_NEW`, `AGREE_OLD`, `NEITHER` with
+`corrected_class`), `cause` for disagreements (`EVALUATOR`, `GOLD`, `AMBIGUOUS`),
+`evaluator_area` for evaluator causes, and a one-line `rationale` of at most 200
+characters. `adjudication-summary` rejects unknown fields, so corpus text cannot ride
+along. It exits 2 for an invalid ledger and 4 while entries are pending, and writes
+verdict counts by language and task class, cause counts, evaluator-defect hypotheses
+grouped by area, and the adjudicated final class per key. Keep frozen responses,
+cases and ledgers in the external evidence workspace.
+
 ## Embeddings
 
 ```bash
@@ -271,6 +406,23 @@ explicit and record it in result provenance. Explicit-vs-implicit direction belo
 as a comparison; routine revalidation tests only the packaged production translation
 preset.
 
+**Completion policy (H1, from 0.20.0-7).** Both translation paths (direct and
+`owui-translation`) score a translation as complete only when the provider reports
+`stop`. `length`/`max_tokens` records `truncated-output`; a missing or any other
+reason (`load`, `content_filter`, an interrupted stream) records
+`unverified-completion` with a `completion-unverified:<reason>` diagnostic. Neither
+can PASS. The 0.14.3 outlet also checks completion when invoked. The benchmark
+passes the finish reason and usage to finalization and requires parity between
+`content` and displayed `output`. A mismatched or absent output fails the check.
+`translation-delivery.json` separates successful delivery, withheld responses
+that failed the checks, and possible false withholds. Guard success alone
+does not count as a usable translation.
+
+
+For the production Gemma models, `reasoning_request_policy=provider-default`
+means that `--think auto` omits the request field. The generation latency
+benchmark allows the larger reasoning budget for that case. The Documents
+temperature comparison also carries the preset's prefix retention into replay.
 
 For packaged generation models, `reasoning_request_policy=nonthinking-first-pass` is an explicit
 qualification request policy: `--think auto` resolves that first pass to `think=false`. Device evidence
