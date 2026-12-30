@@ -29,7 +29,7 @@ sudo bc250 advanced qualification capture \
 also bind the gate to an SRPM or source archive. There is intentionally no
 operator-supplied result flag: PASS is derived from the candidate/installed RPM
 identity, `bc250 verify`, `rpm -V`, actual failed-unit rows, normal topology,
-Tika 4.2 service/version/extraction checks, one bounded authenticated Open WebUI
+Tika 4.3 service/version/extraction checks, one bounded authenticated Open WebUI
 RAG ingest/retrieve smoke with cleanup, and a high-confidence secret scan.
 
 The gate directory contains `gate.json`, raw evidence, and a closed
@@ -39,15 +39,15 @@ qualification-relevant configuration-tree hashes. Any unlisted/missing file,
 checksum mismatch, unknown schema, non-PASS authoritative result, or later
 package/kernel/configuration identity drift is rejected by the resilience manager.
 
-## Tika 4.2 qualification boundary
+## Tika 4.3 qualification boundary
 
-The package pins `apache/tika:4.2.0-full` by immutable OCI digest. The package
+The package pins `apache/tika:4.3.0-full` by immutable OCI digest. The package
 gate keeps the refresh qualification intentionally small:
 
 1. `tika.service` must be active.
 2. Open WebUI must resolve the private `tika` alias.
-3. `http://tika:9998/version` must report Tika 4.2.0.
-4. A deterministic text marker must round-trip through the `/tika` extraction endpoint.
+3. `http://tika:9998/version` must report Tika 4.3.0.
+4. A deterministic text marker must round-trip through both `/tika` and the `tk:content` field of `/tika/json/md`.
 5. `bc250 advanced benchmark owui-rag bc250-office-documents` performs one synthetic
    ingest/retrieve path and its built-in cleanup.
 
@@ -137,6 +137,6 @@ space-management QoL only; it never changes qualification results.
 
 ## 1.8 package-gate corrections
 
-The Tika extraction smoke uses an alphanumeric deterministic marker that is preserved literally by the pinned Tika 4.2.0 parser. A failed extraction records both the expected marker and observed extracted text so parser-formatting changes are diagnosable rather than reported as a generic RAG failure.
+The Tika extraction smoke uses an alphanumeric deterministic marker that is preserved literally by the pinned Tika 4.3.0 parser. A failed extraction records both the expected marker and observed extracted text so parser-formatting changes are diagnosable rather than reported as a generic RAG failure.
 
 `bc250 verify` validates operational appliance health **and package-owned live runtime identity**. It is still not release authority: package acceptance additionally requires the authoritative `bc250 advanced qualification` evidence and the applicable release/device gates.

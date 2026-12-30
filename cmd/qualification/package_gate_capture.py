@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -33,7 +34,7 @@ except ImportError as exc:  # pragma: no cover - exercised by packaged bootstrap
 DEFAULT_ROOT = Path("/var/lib/bc250-llm-server/package-gates")
 DEFAULT_LIBEXEC = Path("/usr/libexec/bc250-llm-server")
 DEFAULT_OWUI_TOKEN = Path("/var/lib/bc250-llm-server/secrets/openwebui-admin.key")
-TIKA_EXPECTED = "4.2.0"
+TIKA_EXPECTED = "4.3.0"
 
 
 def parser() -> argparse.ArgumentParser:
@@ -103,7 +104,7 @@ def _tika_smoke(evidence: Path) -> tuple[str, dict[str, object]]:
     if version.returncode != 0:
         checks["version"] = _check_payload("DEFECT", "Open WebUI cannot reach Tika /version")
         return "DEFECT", checks
-    if TIKA_EXPECTED not in version.stdout:
+    if not re.search(rf"(?<![\d.]){re.escape(TIKA_EXPECTED)}(?![\d.])", version.stdout):
         checks["version"] = _check_payload(
             "DEFECT",
             f"Tika version endpoint did not report {TIKA_EXPECTED}",
@@ -114,6 +115,7 @@ def _tika_smoke(evidence: Path) -> tuple[str, dict[str, object]]:
 
     marker = "BC250TIKAPACKAGEGATE7D6D6F"
     extraction_script = f"""
+import json
 import urllib.request
 marker = {marker!r}
 request = urllib.request.Request(
@@ -124,7 +126,18 @@ request = urllib.request.Request(
 )
 text = urllib.request.urlopen(request, timeout=20).read().decode('utf-8', 'replace')
 print(text)
-raise SystemExit(0 if marker in text else 7)
+if marker not in text:
+    raise SystemExit(7)
+request = urllib.request.Request(
+    'http://tika:9998/tika/json/md',
+    data=marker.encode('utf-8'),
+    headers={{'Content-Type': 'text/plain'}},
+    method='PUT',
+)
+with urllib.request.urlopen(request, timeout=20) as response:
+    markdown = json.load(response).get('tk:content') or ''
+print(markdown)
+raise SystemExit(0 if marker in markdown else 8)
 """.strip()
     extraction = run_command(
         ["podman", "exec", "open-webui", "python", "-c", extraction_script],

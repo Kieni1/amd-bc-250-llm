@@ -28,6 +28,8 @@ class QualificationTests(unittest.TestCase):
         self.assertIn('marker = "BC250TIKAPACKAGEGATE7D6D6F"', source)
         self.assertNotIn("BC250_TIKA_410_PACKAGE_GATE_7D6D6F", source)
         self.assertIn("observed=extraction.stdout.strip()", source)
+        self.assertIn("http://tika:9998/tika/json/md", source)
+        self.assertIn("json.load(response).get('tk:content')", source)
 
     def test_managed_swap_refresh_only_touches_package_swap_and_restores_priority(self) -> None:
         calls: list[list[str]] = []
@@ -270,13 +272,13 @@ class QualificationTests(unittest.TestCase):
             self.assertEqual(observed, link)
             self.assertTrue(observed.is_symlink())
 
-    def test_release_wires_tika_420_and_qualification_commands(self) -> None:
+    def test_release_wires_tika_430_and_qualification_commands(self) -> None:
         runtime = (ROOT / "config/runtime.env").read_text(encoding="utf-8")
         tika = (ROOT / "config/containers/tika.container").read_text(encoding="utf-8")
         dispatcher = (ROOT / "packaging/advanced").read_text(encoding="utf-8")
         manifest = (ROOT / "packaging/install-manifest.tsv").read_text(encoding="utf-8")
-        self.assertIn("BC250_TIKA_VERSION=4.2.0-full", runtime)
-        self.assertIn("sha256:4774eaac44f86cdf648ae7b5a367016eaf6f9052adec31e5cff07cff1a0c6e24", tika)
+        self.assertIn("BC250_TIKA_VERSION=4.3.0-full", runtime)
+        self.assertIn("sha256:877baa00c9d3af6106224467c7c3e15a11a676ec0c81681edf9fd6d54c400e7e", tika)
         self.assertIn('capture) exec "$LIBEXEC/qualification/package_gate_capture.py" capture', dispatcher)
         self.assertIn('resilience) exec "$LIBEXEC/qualification/resilience_manager.py"', dispatcher)
         self.assertIn("cmd/qualification/resilience_common.py", manifest)
