@@ -418,7 +418,7 @@ step_7_models() {
   fi
   required_csv="$({
     jq -r '.models[] | select(.is_active == true) | .base_model_id // empty | sub(":latest$"; "")' "$owui_models_file"
-    jq -r '(.task.TASK_MODEL // empty | sub(":latest$"; "")), (.embedding.RAG_EMBEDDING_MODEL // empty | sub(":latest$"; ""))' "$owui_desired_file"
+    jq -r '(.task.SYSTEM_MODEL // empty | sub(":latest$"; "")), (.embedding.RAG_EMBEDDING_MODEL // empty | sub(":latest$"; ""))' "$owui_desired_file"
   } | awk 'NF && !seen[$0]++' | paste -sd, -)"
   [[ -n "$required_csv" ]] || { echo "ERROR: package baseline model set is empty." >&2; return 1; }
 
@@ -750,6 +750,8 @@ step_8_application_services() {
   # package setup helper can perform migration/apply/status verification.
   prepare_openwebui_migration_backup
   hold_open_webui_publication
+  # Never interrupt an in-progress history migration to repair a cold network.
+  systemctl is-active --quiet open-webui.service || owui_was_active=0
   systemctl start tika.service open-webui.service
 
   # Reachability alone is not convergence: an upgrade can leave an already-running
@@ -773,7 +775,9 @@ step_8_application_services() {
      ! application_network_healthy; then
     echo "Refreshing private Podman application networking after configuration reconciliation."
     ((tika_identity_refresh)) || systemctl restart tika.service
-    systemctl restart open-webui.service
+    if ((owui_was_active)); then
+      systemctl restart open-webui.service
+    fi
   else
     echo "Private application endpoints: reachable"
   fi
@@ -833,9 +837,14 @@ show_plan() {
 }
 
 wait_for_open_webui() {
-  local attempt
-  for attempt in {1..60}; do
-    curl -fsS --connect-timeout 2 --max-time 3 http://127.0.0.1:3000/api/version >/dev/null 2>&1 && return 0
+  local deadline=$((SECONDS + 900)) current
+  while ((SECONDS < deadline)); do
+    current="$(openwebui_running_version)"
+    [[ "$current" == "$BC250_OPEN_WEBUI_VERSION" ]] && return 0
+    if [[ -n "$current" ]]; then
+      echo "ERROR: Open WebUI reports $current, expected $BC250_OPEN_WEBUI_VERSION." >&2
+      return 1
+    fi
     sleep 1
   done
   return 1
@@ -862,7 +871,7 @@ step_9_open_webui() {
     return 0
   }
   if ! wait_for_open_webui; then
-    echo "Open WebUI is not reachable on 127.0.0.1:3000; package convergence remains held."
+    echo "Expected Open WebUI version is not ready on 127.0.0.1:3000; package convergence remains held."
     echo "Retry with: sudo bc250 install --models-only"
     return 0
   fi
@@ -961,8 +970,10 @@ maybe_save_default_owui_token() {
   echo "No protected BC-250 Open WebUI administrator API key is configured."
   if yes_no_default_yes "Create/save one now for maintenance, verification and revalidation?"; then
     if ! bc250 advanced openwebui save-key --token-file "$OWUI_VERIFY_TOKEN_FILE" >/dev/null; then
-      echo "ERROR: could not create/save and verify the protected Open WebUI maintenance API key." >&2
-      return 1
+      echo "WARNING: the maintenance API key was not saved; installation continues without it." >&2
+      echo "Retry with a fresh administrator sign-in: sudo bc250 advanced openwebui init --save-default-token" >&2
+      echo "For an existing key use: sudo bc250 advanced openwebui save-key --token-file FILE" >&2
+      return 0
     fi
     validate_owui_token_file "$DEFAULT_OWUI_TOKEN_FILE"
     echo "Protected BC-250 Open WebUI maintenance API key: CONFIGURED"

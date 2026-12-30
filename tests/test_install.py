@@ -14,6 +14,7 @@ INSTALLER = ROOT / "cmd/system/install.sh"
 
 def _run_tty_bash(body: str, *, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
     env = os.environ.copy()
+    env.pop("NO_COLOR", None)
     env.update(extra_env or {})
     master, slave = os.openpty()
     proc = subprocess.Popen(
@@ -68,8 +69,8 @@ if query == '.models[] | select(.is_active == true) | .base_model_id // empty | 
     for model in data.get("models", []):
         if model.get("is_active") is True:
             emit(model.get("base_model_id"))
-elif query == '(.task.TASK_MODEL // empty | sub(":latest$"; "")), (.embedding.RAG_EMBEDDING_MODEL // empty | sub(":latest$"; ""))':
-    emit(data.get("task", {}).get("TASK_MODEL"))
+elif query == '(.task.SYSTEM_MODEL // empty | sub(":latest$"; "")), (.embedding.RAG_EMBEDDING_MODEL // empty | sub(":latest$"; ""))':
+    emit(data.get("task", {}).get("SYSTEM_MODEL"))
     emit(data.get("embedding", {}).get("RAG_EMBEDDING_MODEL"))
 else:
     raise SystemExit(64)
@@ -127,6 +128,80 @@ class InstallerTests(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("must not be a symlink", result.stderr)
+
+    def test_bootstrap_selects_by_header_and_verifies_handoff(self) -> None:
+        source = BOOTSTRAP.read_text()
+        body = source[source.index("query="):source.index("exec bc250 install")]
+        harness = r"""
+set -Eeuo pipefail
+RPM_PATH="$1"
+rpm() {
+  if [[ "$1" == -q ]]; then
+    printf '%s' "$INSTALLED_HEADER"
+  else
+    cat "${!#}"
+  fi
+}
+dnf() { echo "selected:${!#}"; }
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            header = "bc250-llm-server|x86_64|0|0.21.0|1.fc45"
+            main = directory / "bc250-llm-server-0.21.0-1.fc45.x86_64.rpm"
+            main.write_text(header)
+            debug = directory / "bc250-llm-server-debugsource-0.21.0-1.fc45.x86_64.rpm"
+            debug.write_text(header.replace("server|", "server-debugsource|"))
+
+            def probe(target: Path, installed: str = header) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", harness + body, "bootstrap", str(target)],
+                    env={**os.environ, "INSTALLED_HEADER": installed},
+                    text=True, capture_output=True, check=False,
+                )
+
+            result = probe(directory)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f"selected:{main}", result.stdout)
+            self.assertEqual(probe(debug).returncode, 2)
+            self.assertEqual(probe(main, "stale").returncode, 1)
+            (directory / "bc250-llm-server-older.x86_64.rpm").write_text(header)
+            self.assertEqual(probe(directory).returncode, 2)
+
+    def test_failed_runtime_swap_restores_previous_binary_and_libraries(self) -> None:
+        helper = (ROOT / "cmd/system/install-ollama.sh").read_text()
+        swap = helper[helper.index('  stage="$(mktemp'):helper.index('\nfi\n\n[[ -x /usr/local/bin/ollama')]
+        harness = r"""
+set -Eeuo pipefail
+install_root="$1"
+tmp="$1/archive"
+etc_unit="$1/override"
+systemctl() {
+  if [[ "$1" == is-active ]]; then [[ "$3" == ollama.service ]]; return; fi
+  echo "$*"
+}
+restorecon() { :; }
+tar() {
+  mkdir -p "$stage/bin" "$stage/lib/ollama"
+  printf new > "$stage/bin/ollama"
+  chmod 755 "$stage/bin/ollama"
+  printf new > "$stage/lib/ollama/test"
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = [root / "bin/ollama", root / "lib/ollama/test"]
+            for file in files:
+                file.parent.mkdir(parents=True)
+                file.write_text("old")
+            result = subprocess.run(
+                ["bash", "-c", harness + swap + '\n[[ $(cat "$1/bin/ollama") == new ]]\nexit 42',
+                 "swap", str(root)], capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertIn("start ollama.service", result.stdout)
+            for file in files:
+                self.assertEqual(file.read_text(), "old")
+            self.assertFalse(list(root.glob(".bc250-ollama.*")))
 
     def test_bootstrap_only_installs_rpm_and_hands_off(self) -> None:
         source = BOOTSTRAP.read_text()
@@ -273,7 +348,7 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn("bc250 model status all --compact", source)
         self.assertIn("BC250_MODEL_SELECTION", source)
         self.assertIn("select(.is_active == true)", source)
-        self.assertIn(".task.TASK_MODEL", source)
+        self.assertIn(".task.SYSTEM_MODEL", source)
         self.assertIn(".embedding.RAG_EMBEDDING_MODEL", source)
         self.assertNotIn("PACKAGE_DEFAULT_AGENT_MODEL", source)
         self.assertIn("Optional Agent models remain add-ons and are not downloaded by the baseline installer.", source)
@@ -600,13 +675,13 @@ setsebool() { :; }
 podman() {
   case "$*" in
     "inspect --format {{.ImageName}} tika")
-      printf 'apache/tika:4.2.0-full@sha256:4774eaac44f86cdf648ae7b5a367016eaf6f9052adec31e5cff07cff1a0c6e24\n'
+      printf 'apache/tika:4.3.0-full@sha256:877baa00c9d3af6106224467c7c3e15a11a676ec0c81681edf9fd6d54c400e7e\n'
       ;;
     "image inspect --format {{.Digest}} "*)
       printf 'sha256:d7607239d4e9c2dc1fd396f41a370576a334aef28f767e5bc5511247a1e1adf7\n'
       ;;
     "exec open-webui getent hosts "*) return 0 ;;
-    "exec open-webui python -c "*) printf 'Apache Tika 4.2.0\n' ;;
+    "exec open-webui python -c "*) printf 'Apache Tika 4.3.0\n' ;;
     *) return 0 ;;
   esac
 }
@@ -671,8 +746,8 @@ setsebool() { :; }
 prepare_openwebui_migration_backup() { :; }
 hold_open_webui_publication() { :; }
 application_network_healthy() { return 0; }
-tika_expected_version() { printf '4.2.0\n'; }
-tika_running_version() { [[ ${TIKA_REFRESHED:-0} == 1 ]] && printf 'Apache Tika 4.2.0\n' || printf 'Apache Tika 4.0.0\n'; }
+tika_expected_version() { printf '4.3.0\n'; }
+tika_running_version() { [[ ${TIKA_REFRESHED:-0} == 1 ]] && printf 'Apache Tika 4.3.0\n' || printf 'Apache Tika 4.0.0\n'; }
 tika_container_digest() { [[ ${TIKA_REFRESHED:-0} == 1 ]] && printf '%s\n' "$BC250_TIKA_IMAGE_DIGEST" || printf 'sha256:%064d\n' 0; }
 tika_runtime_identity_match() { [[ ${TIKA_REFRESHED:-0} == 1 ]]; }
 wait_for_tika_runtime_identity() { tika_runtime_identity_match; }
@@ -949,6 +1024,32 @@ step_11_maintenance
         self.assertIn("run_models_only", source)
 
 
+    def test_optional_key_failure_allows_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            command = """
+                source "$1"
+                OWUI_SETUP_STATE=applied
+                OWUI_VERIFY_TOKEN_FILE="$2/session"
+                DEFAULT_OWUI_TOKEN_FILE="$2/missing"
+                echo temporary > "$OWUI_VERIFY_TOKEN_FILE"
+                input_is_interactive() { :; }
+                systemctl() { :; }
+                yes_no_default_yes() { :; }
+                bc250() { return 1; }
+                BC250_ASSUME_YES=0
+                maybe_save_default_owui_token
+                echo continued
+            """
+            result = subprocess.run(
+                ["bash", "-ec", command, "install-test", str(INSTALLER), directory],
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("init --save-default-token", result.stdout)
+            self.assertIn("save-key --token-file FILE", result.stdout)
+            self.assertIn("continued", result.stdout)
+            self.assertFalse((Path(directory) / "missing").exists())
+
     def test_maintenance_key_creation_only_runs_after_successful_publication(self) -> None:
         source = INSTALLER.read_text()
         helper = source[source.index("maybe_save_default_owui_token() {"):source.index("print_openwebui_completion_status() {")]
@@ -957,6 +1058,10 @@ step_11_maintenance
         self.assertIn('bc250 advanced openwebui save-key --token-file "$OWUI_VERIFY_TOKEN_FILE"', helper)
         models_only = source[source.index("run_models_only() {"):source.index("print_40cu_completion_status() {")]
         self.assertLess(models_only.index("step_9_open_webui"), models_only.index("maybe_save_default_owui_token"))
+        # Open WebUI 0.14 refuses key creation five minutes after sign-in. That must not stop verification.
+        failed_save = helper[helper.index("save-key --token-file"):helper.index('validate_owui_token_file "$DEFAULT_OWUI_TOKEN_FILE"\n')]
+        self.assertIn("--save-default-token", failed_save)
+        self.assertNotIn("return 1", failed_save)
 
 
     def test_openwebui_upgrade_backup_precedes_private_start_and_verified_publication(self) -> None:

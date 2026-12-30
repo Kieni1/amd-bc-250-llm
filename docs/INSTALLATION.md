@@ -1,16 +1,47 @@
 # Installation and deployment
 
-> **2026-11-09 runtime WIP:** The new runtime WIP pins Open WebUI 0.13.3 and Ollama 0.40.15; a versioned, stopped-state Open WebUI database rollback snapshot must be proven before convergence. The governor 0.4.15 udev device alias must exist before its service starts. No production kernel pin is introduced.
+> **0.21.0-1** targets Fedora 45 x86_64 with Open WebUI 0.14.3, Apache Tika 4.3.0-full and Ollama 0.40.26. Keep the stopped-state Open WebUI database rollback snapshot and the governor 0.4.15 udev device alias.
 
 
 This is the canonical installation/deployment guide for the BC-250 LLM appliance. It combines the service/persistence deployment notes with the reviewed kernel-command-line profile so setup details have one operator-facing home.
 
+## Combined upgrade
+
+Install on Fedora 45. The RPM updates the appliance software and leaves the Fedora major-version upgrade to the host administrator. Use the main `.fc45.x86_64.rpm`. The bootstrap checks the package header and installed identity before handing off to the guided installer.
+
+Open WebUI converts existing chat history during the first start. Keep the stopped-service backup, its checksum and the matching old image together. Allow migration to finish before retrying setup. Recovery requires restoring the matching data and image together. Do not start the old image on a converted database. A custom `BC250_OWUI_DESIRED_STATE` must use the new system model fields described in `docs/OPENWEBUI.md`.
+
+After upgrading, run the guided setup to apply the five-file browser limit
+to persisted Open WebUI settings. Existing chats with more files can still
+be read. Continue in a fresh chat with fewer files.
+
+Managed document collections from `0.20.0-7` lack a sync ledger. If
+`bc250 document status --knowledge` or `ingest` reports an unmanaged file,
+preserve edits separately and restore the exact uploaded revisions. Check
+membership and permissions, reindex under the intended settings and run
+`sudo bc250 document ingest --adopt-reindexed` once. Follow the
+[Knowledge recovery guide](RAG.md#6-markdown-metadata-validation-and-ingestion)
+before resuming normal ingest. A fresh, empty collection needs no adoption.
+
+Plan for users to sign in again. For the packaged same-origin proxy, leave **Admin Panel > Settings > General > WebUI URL** empty when people use several addresses. If set, use the browser origin including `http://` or `https://`, hostname and any non-default port. A mismatch can interrupt live chat updates.
+
+Keep the old backups for rollback. `restore-users` refuses an identity backup when its schema revision differs from the running database. Once the upgraded installation works, make a fresh backup with `sudo bc250 maintenance run backup`.
+
+Some interrupted chats may fail after conversion with `Error processing chat payload: 'role'` ([open-webui#36889](https://github.com/open-webui/open-webui/issues/36889)). Count chats with missing or empty roles on the upgraded database using this read-only query.
+
+```bash
+sudo sqlite3 -readonly /var/lib/open-webui/webui.db "SELECT COUNT(DISTINCT chat_id) FROM chat_message WHERE role='' OR role IS NULL;"
+```
+
+This count identifies possible cases. Start a new conversation if an affected chat fails.
+
+Ollama extracts into temporary space under `/usr/local` before stopping services. Keep space for the compressed archive and both runtime trees. A failed runtime switch attempts to restore the previous files and active units. If recovery fails, the installer prints the retained staging path.
+
 ## Deployment and service layout
 
 The default deployment is a pre-production service for one trusted office LAN.
-It is not suitable for direct Internet exposure. The last accepted DEVICE package is
-`0.20.0-3`; `0.20.0-5` is a finalized SOURCE candidate, not yet an installable qualified
-release. Install only a selected, hash-verified GitHub RPM under the normal gates.
+It is not suitable for direct Internet exposure. The accepted DEVICE package is
+`0.20.0-6` (10 November 2026, with documented translation limitations). The installed `0.20.0-7` was superseded for development without formal acceptance. Install only a selected, hash-verified GitHub RPM under the normal gates.
 
 ### Check the stack
 

@@ -9,21 +9,29 @@ set -Eeuo pipefail
 RPM_PATH="${1:-$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")}"
 [[ ${EUID} -eq 0 ]] || { echo "ERROR: run with sudo." >&2; exit 1; }
 
-find_rpm() {
-  local target="$RPM_PATH" candidate
-  if [[ -f "$target" ]]; then
-    [[ "$target" == *.x86_64.rpm && "$target" != *.src.rpm ]] || {
-      echo "ERROR: expected a bc250-llm-server x86_64 RPM: $target" >&2; exit 2;
-    }
-    readlink -f -- "$target"; return
-  fi
-  candidate="$(find "$target" -maxdepth 1 -type f -name 'bc250-llm-server-*.x86_64.rpm' ! -name '*.src.rpm' -print | sort -V | tail -1)"
-  [[ -n "$candidate" ]] || { echo "ERROR: no bc250-llm-server x86_64 RPM found in $target" >&2; exit 2; }
-  readlink -f -- "$candidate"
-}
-
-rpm_file="$(find_rpm)"
+query='%{NAME}|%{ARCH}|%{EPOCHNUM}|%{VERSION}|%{RELEASE}'
+if [[ -f "$RPM_PATH" ]]; then
+  candidates=("$RPM_PATH")
+elif [[ -d "$RPM_PATH" ]]; then
+  shopt -s nullglob
+  candidates=("$RPM_PATH"/bc250-llm-server-*.x86_64.rpm)
+else
+  echo "ERROR: expected an RPM file or directory." >&2; exit 2
+fi
+rpm_file=''
+expected=''
+for candidate in "${candidates[@]}"; do
+  candidate="$(readlink -f -- "$candidate")"
+  header="$(rpm -qp --qf "$query" "$candidate")" || exit 2
+  [[ "$header" == "bc250-llm-server|x86_64|"* ]] || continue
+  [[ -z "$rpm_file" ]] || { echo "ERROR: multiple main RPMs. Specify one file." >&2; exit 2; }
+  rpm_file="$candidate"
+  expected="$header"
+done
+[[ -n "$rpm_file" ]] || { echo "ERROR: no bc250-llm-server x86_64 RPM." >&2; exit 2; }
 echo "Installing $rpm_file"
 dnf install -y --setopt=install_weak_deps=False --exclude=ollama "$rpm_file"
+installed="$(rpm -q --qf "$query" bc250-llm-server.x86_64)"
+[[ "$installed" == "$expected" ]] || { echo "ERROR: installed RPM identity differs." >&2; exit 1; }
 hash -r
 exec bc250 install
