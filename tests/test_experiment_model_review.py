@@ -51,8 +51,48 @@ class ExperimentModelReviewTests(unittest.TestCase):
             set(CATALOG),
             {p.stem for p in (ROOT / "models/modelfiles").glob("*.Modelfile")},
         )
-        self.assertEqual(27, len(CATALOG))
-        self.assertEqual(10, sum(m["category"] == "experiments" for m in CATALOG.values()))
+        self.assertEqual(30, len(CATALOG))
+        self.assertEqual(14, sum(m["category"] == "experiments" for m in CATALOG.values()))
+
+    def test_development_visibility_follows_installed_normal_lanes(self) -> None:
+        lanes = {
+            lane: [f"{key}:latest" for key, entry in CATALOG.items() if entry["runtime"]["lane"] == lane]
+            for lane in ("main", "task", "agent", "embedding")
+        }
+        effective = openwebui.effective_model_document(openwebui.load_models(), lanes)
+        records = {record["id"]: record for record in effective["models"]}
+        for key in lanes["main"] + lanes["task"]:
+            with self.subTest(model=key):
+                self.assertFalse(records[key]["meta"]["hidden"])
+                self.assertIn(
+                    {"permission": "read", "principal_id": "*", "principal_type": "user"},
+                    records[key]["access_grants"],
+                )
+        self.assertTrue(set(records).isdisjoint(lanes["agent"] + lanes["embedding"]))
+
+    def test_december_challengers_remain_optional(self) -> None:
+        ids = {
+            "exp-minicpm5-15b-a2.5b-openbmb-q4-k-m",
+            "exp-hy-mt3-7b-tencent-q4-k-m",
+            "exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs",
+        }
+        self.assertTrue(ids.isdisjoint(modelctl.recommended_model_ids()))
+        self.assertTrue(ids.isdisjoint(modelctl._SHARED_MODEL_CONTRACT.required_baseline_model_ids()))
+        campaign = json.loads((ROOT / "examples/benchmark/quality-campaign.json").read_text())
+        self.assertTrue(ids <= {item["id"] for item in campaign["challengers"]})
+        for key in ids:
+            self.assertEqual(CATALOG[key]["runtime"]["lane"], "main")
+            self.assertEqual(CATALOG[key]["source"]["policy"], "tracking")
+            self.assertEqual(PROFILES[key]["qualified_context_target"], 8192)
+            self.assertIn("PARAMETER num_ctx 8192", (ROOT / "models/modelfiles" / f"{key}.Modelfile").read_text())
+
+    def test_unknown_translation_profile_rejected(self) -> None:
+        contract = modelctl._SHARED_MODEL_CONTRACT
+        catalog = json.loads((ROOT / "models/model-catalog.json").read_text())
+        entry = catalog["models"]["exp-hy-mt3-7b-tencent-q4-k-m"]
+        entry["capabilities"]["translation_profile"] = "misspelled"
+        with self.assertRaisesRegex(contract.ModelContractError, "unsupported translation_profile"):
+            contract.validate_model_catalog_document(catalog)
 
     def test_retired_ids_not_active_and_do_not_reappear_in_modelfiles(self) -> None:
         self.assertTrue(REMOVED <= RETIRED)
@@ -64,7 +104,7 @@ class ExperimentModelReviewTests(unittest.TestCase):
         roles = json.loads((ROOT / "config/openwebui/models.json").read_text())["models"]
         self.assertTrue(all(r["base_model_id"].startswith("prod-") for r in roles if r["is_active"] and r["base_model_id"] is not None))
         state = json.loads((ROOT / "config/openwebui/desired-state.json").read_text())
-        self.assertEqual(state["task"]["TASK_MODEL"], "task-lfm25-1.2b-instruct-liquidai-q6-k:latest")
+        self.assertEqual(state["task"]["SYSTEM_MODEL"], "task-lfm25-1.2b-instruct-liquidai-q6-k:latest")
         self.assertEqual(state["embedding"]["RAG_EMBEDDING_MODEL"], "embed-jina-v5-small-retrieval-q4-k-m")
 
     def test_lfm3_is_an_optional_task_lane_challenger(self) -> None:
@@ -74,7 +114,7 @@ class ExperimentModelReviewTests(unittest.TestCase):
         self.assertEqual(candidate["runtime"]["lane"], "task")
         self.assertEqual(candidate["source"]["repository"], "LiquidAI/LFM3-1.7B-GGUF")
         self.assertFalse(profile["recommended"])
-        self.assertEqual(profile["owui_testing_exposure"], "forbidden")
+        self.assertEqual(profile["owui_testing_exposure"], "testing")
         modelfile = (ROOT / "models/modelfiles/task-lfm3-1.7b-liquidai-q6-k.Modelfile").read_text()
         self.assertIn("PARAMETER num_ctx 4096", modelfile)
         self.assertNotIn("\nSYSTEM ", modelfile)
@@ -96,12 +136,12 @@ class ExperimentModelReviewTests(unittest.TestCase):
             roles = root / "roles.json"
             desired = root / "desired.json"
             roles.write_text(json.dumps({"models": [{"is_active": True, "base_model_id": "prod-demo:latest"}]}))
-            desired.write_text(json.dumps({"task": {"TASK_MODEL": "task-lfm3-1.7b-liquidai-q6-k:latest"}, "embedding": {"RAG_EMBEDDING_MODEL": "embed-demo:latest"}}))
+            desired.write_text(json.dumps({"task": {"SYSTEM_MODEL": "task-lfm3-1.7b-liquidai-q6-k:latest"}, "embedding": {"RAG_EMBEDDING_MODEL": "embed-demo:latest"}}))
             self.assertEqual(contract.required_baseline_model_ids(roles_path=roles, desired_path=desired), frozenset({"prod-demo", "task-lfm3-1.7b-liquidai-q6-k", "embed-demo"}))
 
-    def test_new_heretic_controls_are_admin_only(self) -> None:
+    def test_heretic_controls_are_visible_for_development(self) -> None:
         for model_id in ("exp-qwen35-9b-llmfan46-heretic-q6-k", "exp-gemma4-e4b-sc117-heretic-qat-q4-k-xl"):
-            self.assertEqual(PROFILES[model_id]["owui_testing_exposure"], "forbidden")
+            self.assertEqual(PROFILES[model_id]["owui_testing_exposure"], "testing")
             self.assertFalse(PROFILES[model_id]["recommended"])
         self.assertEqual(CATALOG["exp-qwen35-9b-llmfan46-heretic-q6-k"]["source"]["repository"], "llmfan46/Qwen3.5-9B-ultra-uncensored-heretic-v2-GGUF")
         self.assertEqual(CATALOG["exp-gemma4-e4b-sc117-heretic-qat-q4-k-xl"]["source"]["repository"], "SC117/gemma-4-E4B-it-heretic-QAT-GGUF")
@@ -119,8 +159,8 @@ class ExperimentModelReviewTests(unittest.TestCase):
         raw_ids = {r["id"] for r in effective["models"]}
         self.assertNotIn("exp-qwen35-9b-hauhaucs-uncensored-q6-k:latest", raw_ids)
         self.assertNotIn("exp-lfm3-1.7b-liquidai-q6-k:latest", raw_ids)
-        self.assertNotIn("exp-qwen35-9b-llmfan46-heretic-q6-k:latest", raw_ids)
-        self.assertNotIn("task-lfm3-1.7b-liquidai-q6-k:latest", raw_ids)
+        self.assertIn("exp-qwen35-9b-llmfan46-heretic-q6-k:latest", raw_ids)
+        self.assertIn("task-lfm3-1.7b-liquidai-q6-k:latest", raw_ids)
         self.assertIn("exp-index-translate-9b-indexteam-q4-k-m:latest", raw_ids)
 
     def test_license_cautions_exposed_in_model_inspection(self) -> None:

@@ -508,6 +508,50 @@
         "revision": "main"
       }
     },
+    "exp-hy-mt3-7b-tencent-q4-k-m": {
+      "capabilities": {
+        "benchmark_kinds": [
+          "generation"
+        ],
+        "features": [
+          "text-generation"
+        ],
+        "modalities": [
+          "text"
+        ],
+        "ocr": false,
+        "reasoning": "unsupported",
+        "tools": false,
+        "translation_profile": "hy-mt3-explicit-direction-v1"
+      },
+      "category": "experiments",
+      "enabled": true,
+      "license": {
+        "id": "Apache-2.0",
+        "use_note": "Review upstream license and notices before redistributing weights. The package supplies only the acquisition recipe."
+      },
+      "native_context_max": 8192,
+      "ownership": {
+        "registration": "bc250",
+        "source": "bc250",
+        "state": "bc250"
+      },
+      "provider": "ollama",
+      "runtime": {
+        "agent_prepare_required": false,
+        "lane": "main",
+        "modelfile": "exp-hy-mt3-7b-tencent-q4-k-m.Modelfile"
+      },
+      "source": {
+        "expected_sha256": "",
+        "filename": "Hy-MT3-7B-Q4_K_M.gguf",
+        "local_path": "/var/lib/bc250-llm-server/gguf/experiments/exp-hy-mt3-7b-tencent-q4-k-m/Hy-MT3-7B-Q4_K_M.gguf",
+        "policy": "tracking",
+        "repository": "tencent/Hy-MT3-7B-GGUF",
+        "reproducibility": "tracking-ref",
+        "revision": "latest"
+      }
+    },
     "exp-index-translate-2b-indexteam-q4-k-m": {
       "capabilities": {
         "benchmark_kinds": [
@@ -585,6 +629,96 @@
         "provider_ref": "hf.co/IndexTeam/Index-Translate-9B-GGUF:Q4_K_M",
         "repository": "IndexTeam/Index-Translate-9B-GGUF",
         "reproducibility": "provider-managed-tracking",
+        "revision": "latest"
+      }
+    },
+    "exp-minicpm5-15b-a2.5b-openbmb-q4-k-m": {
+      "capabilities": {
+        "benchmark_kinds": [
+          "generation"
+        ],
+        "features": [
+          "text-generation",
+          "reasoning"
+        ],
+        "modalities": [
+          "text"
+        ],
+        "ocr": false,
+        "reasoning": "candidate",
+        "tools": false
+      },
+      "category": "experiments",
+      "enabled": true,
+      "license": {
+        "id": "Apache-2.0",
+        "use_note": "Review upstream license and notices before redistributing weights. The package supplies only the acquisition recipe."
+      },
+      "native_context_max": 524288,
+      "ownership": {
+        "registration": "bc250",
+        "source": "bc250",
+        "state": "bc250"
+      },
+      "provider": "ollama",
+      "runtime": {
+        "agent_prepare_required": false,
+        "lane": "main",
+        "modelfile": "exp-minicpm5-15b-a2.5b-openbmb-q4-k-m.Modelfile"
+      },
+      "source": {
+        "expected_sha256": "",
+        "filename": "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+        "local_path": "/var/lib/bc250-llm-server/gguf/experiments/exp-minicpm5-15b-a2.5b-openbmb-q4-k-m/MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+        "policy": "tracking",
+        "repository": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+        "reproducibility": "tracking-ref",
+        "revision": "latest"
+      }
+    },
+    "exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k": {
+      "capabilities": {
+        "benchmark_kinds": [
+          "generation"
+        ],
+        "features": [
+          "text-generation",
+          "reasoning",
+          "tools"
+        ],
+        "modalities": [
+          "text"
+        ],
+        "ocr": false,
+        "reasoning": "candidate",
+        "tools": true
+      },
+      "category": "experiments",
+      "enabled": true,
+      "license": {
+        "id": "OpenMDW",
+        "use_note": "Check derivative model card and inherited license; DEVICE quality still required."
+      },
+      "native_context_max": 65536,
+      "ownership": {
+        "registration": "bc250",
+        "source": "bc250",
+        "state": "bc250"
+      },
+      "provider": "ollama",
+      "runtime": {
+        "agent_prepare_required": false,
+        "lane": "main",
+        "modelfile": "exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile"
+      },
+      "source": {
+        "expected_sha256": "",
+        "filename": "NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
+        "local_path": "/var/lib/bc250-llm-server/gguf/experiments/exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
+        "policy": "tracking",
+        "remote_path": "NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
+        "repository": "AtomicChat/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-GGUF",
+        "reproducibility": "tracking-ref",
         "revision": "latest"
       }
     },
@@ -672,6 +806,50 @@
         "provider_ref": "hf.co/llmfan46/Qwen3.5-9B-ultra-uncensored-heretic-v2-GGUF:Q6_K",
         "repository": "llmfan46/Qwen3.5-9B-ultra-uncensored-heretic-v2-GGUF",
         "reproducibility": "provider-managed-tracking",
+        "revision": "latest"
+      }
+    },
+    "exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs": {
+      "capabilities": {
+        "benchmark_kinds": [
+          "generation"
+        ],
+        "features": [
+          "text-generation",
+          "reasoning"
+        ],
+        "modalities": [
+          "text"
+        ],
+        "ocr": false,
+        "reasoning": "candidate",
+        "tools": false
+      },
+      "category": "experiments",
+      "enabled": true,
+      "license": {
+        "id": "Apache-2.0",
+        "use_note": "Review upstream license and notices before redistributing weights. The package supplies only the acquisition recipe."
+      },
+      "native_context_max": 262144,
+      "ownership": {
+        "registration": "bc250",
+        "source": "bc250",
+        "state": "bc250"
+      },
+      "provider": "ollama",
+      "runtime": {
+        "agent_prepare_required": false,
+        "lane": "main",
+        "modelfile": "exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs.Modelfile"
+      },
+      "source": {
+        "expected_sha256": "",
+        "filename": "Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf",
+        "local_path": "/var/lib/bc250-llm-server/gguf/experiments/exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs/Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf",
+        "policy": "tracking",
+        "repository": "unsloth/Qwen3.6-35B-A3B-GGUF",
+        "reproducibility": "tracking-ref",
         "revision": "latest"
       }
     },
@@ -907,52 +1085,6 @@
         "local_path": "/var/lib/bc250-llm-server/gguf/production/gpt-oss-20b-MXFP4.gguf",
         "policy": "tracking",
         "repository": "ggml-org/gpt-oss-20b-GGUF",
-        "reproducibility": "tracking-ref",
-        "revision": "latest"
-      }
-    },
-    "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k": {
-      "capabilities": {
-        "benchmark_kinds": [
-          "generation"
-        ],
-        "features": [
-          "text-generation",
-          "reasoning",
-          "tools"
-        ],
-        "modalities": [
-          "text"
-        ],
-        "ocr": false,
-        "reasoning": "candidate",
-        "tools": true
-      },
-      "category": "production",
-      "enabled": true,
-      "license": {
-        "id": "OpenMDW",
-        "use_note": "Check derivative model card and inherited license; DEVICE quality still required."
-      },
-      "native_context_max": 65536,
-      "ownership": {
-        "registration": "bc250",
-        "source": "bc250",
-        "state": "bc250"
-      },
-      "provider": "ollama",
-      "runtime": {
-        "agent_prepare_required": false,
-        "lane": "main",
-        "modelfile": "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile"
-      },
-      "source": {
-        "expected_sha256": "",
-        "filename": "NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
-        "local_path": "/var/lib/bc250-llm-server/gguf/production/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
-        "policy": "tracking",
-        "remote_path": "NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf",
-        "repository": "AtomicChat/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-GGUF",
         "reproducibility": "tracking-ref",
         "revision": "latest"
       }

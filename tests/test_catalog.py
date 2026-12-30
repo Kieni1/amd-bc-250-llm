@@ -149,7 +149,7 @@ class ModelfileDiscoveryTests(unittest.TestCase):
 
     def test_manager_owned_remote_path_is_safe_and_used_by_nemotron(self) -> None:
         document = json.loads((ROOT / "models/model-catalog.json").read_text(encoding="utf-8"))
-        model_id = "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k"
+        model_id = "exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k"
         entry = document["models"][model_id]
         source = entry["source"]
         remote_path = (
@@ -255,7 +255,7 @@ class ModelfileDiscoveryTests(unittest.TestCase):
                 patch.object(modelctl.os, "geteuid", return_value=0),
                 patch.object(modelctl, "ollama_identity", return_value=(1000, 1000)),
                 patch.object(modelctl, "command_path", side_effect=lambda name: f"/usr/bin/{name}"),
-                patch.object(modelctl, "registered_models", return_value=set()),
+                patch.object(modelctl, "registered_models", side_effect=[set(), {"prod-test"}]),
                 patch.object(modelctl, "inspect_model_state", return_value=inspection),
                 patch.object(
                     modelctl.shutil,
@@ -445,7 +445,7 @@ class ModelfileDiscoveryTests(unittest.TestCase):
     def test_current_role_specific_candidate_models_are_managed_and_bounded(self) -> None:
         expected = {
             "task-lfm3-1.7b-liquidai-q6-k",
-                                    "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k",
+                                    "exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k",
             "exp-index-translate-2b-indexteam-q4-k-m",
             "exp-index-translate-9b-indexteam-q4-k-m",
                         "exp-spark-x26-4b-xhtoken-q4-k-m",
@@ -455,14 +455,14 @@ class ModelfileDiscoveryTests(unittest.TestCase):
         discovered = {model["name"]: model for model in modelctl.discover_models([MODELFILES])}
         self.assertTrue(expected <= discovered.keys())
         recommended = modelctl.recommended_model_ids()
-        self.assertIn("prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k", recommended)
-        self.assertTrue((expected - {"prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k"}).isdisjoint(recommended))
+        # DEC-059: the uncensored Nemotron generalist is an experiment, never recommended.
+        self.assertTrue(expected.isdisjoint(recommended))
 
         lfm = (MODELFILES / "task-lfm3-1.7b-liquidai-q6-k.Modelfile").read_text()
         self.assertIn("PARAMETER temperature 0.1", lfm)
         self.assertIn("PARAMETER top_k 50", lfm)
         self.assertIn("PARAMETER repeat_penalty 1.1", lfm)
-        nemotron = (MODELFILES / "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile").read_text()
+        nemotron = (MODELFILES / "exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile").read_text()
         self.assertIn("PARAMETER temperature 1.0", nemotron)
         self.assertIn("PARAMETER top_p 0.95", nemotron)
         index = (MODELFILES / "exp-index-translate-2b-indexteam-q4-k-m.Modelfile").read_text()
@@ -470,7 +470,7 @@ class ModelfileDiscoveryTests(unittest.TestCase):
         self.assertIn("PARAMETER num_ctx 8192", index)
 
         profiles = json.loads((ROOT / "models" / "model-profiles.json").read_text())["profiles"]
-        self.assertEqual(profiles["prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k"]["reasoning_request_policy"], "request-think-false-bounded-4096")
+        self.assertEqual(profiles["exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k"]["reasoning_request_policy"], "request-think-false-bounded-4096")
         self.assertEqual(profiles["task-lfm3-1.7b-liquidai-q6-k"]["profile_class"], "experimental-task")
         self.assertEqual(profiles["agentic-neohorse1-9b-tokenrhythm-q4-k-m"]["agent_validation"], "static-output-contract")
         catalog = json.loads((ROOT / "models" / "model-catalog.json").read_text())["models"]
@@ -606,7 +606,7 @@ class ModelfileDiscoveryTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertNotIn("experimental general assistant", qwen)
-        self.assertIn("German-, French-, and English-speaking users", qwen)
+        self.assertIn("German- and French-speaking users; English is supported when requested", qwen)
         self.assertIn("absence of a document store or knowledge base", qwen)
         self.assertIn("PARAMETER temperature 0.7", qwen)
         self.assertIn("PARAMETER top_p 0.8", qwen)
