@@ -23,33 +23,13 @@
         "top_p": 0.95,
         "top_k": 64
       },
-      "system_prompt_sha256": "7ff53284ee7989ef0c0f696e93a510f1c44d2b00e3a0e894d84b657379f68b36",
-      "expected_request_policy": {},
-      "comparison_purpose": "Fast everyday German/French office assistant control.",
-      "expected_base_model_id": "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl:latest"
-    },
-    {
-      "id": "generalist-0.20.0-candidate",
-      "role": "generalist",
-      "status": "production-candidate",
-      "model_id": "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k",
-      "product_role_id": "bc250-office-generalist",
-      "modelfile": "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile",
-      "expected_modelfile_parameters": {
-        "num_gpu": 99,
-        "num_keep": 256,
-        "num_ctx": 32768,
-        "temperature": 1.0,
-        "top_p": 0.95,
-        "repeat_penalty": 1.0
-      },
-      "system_prompt_sha256": "8782c0bec6e23b74c418eadb950acea22253262e10e05aefbd0d4c86047a679b",
+      "system_prompt_sha256": "56b75330af62899eca8c89923a9b78359c538ecd9265b87ba0590461af475f0f",
       "expected_request_policy": {
-        "think": false,
-        "max_tokens": 4096
+        "num_keep": 512
       },
-      "comparison_purpose": "User-directed 0.20.0 generalist candidate; qualify DE/FR office quality, refusal behavior, latency and grounding before acceptance.",
-      "expected_base_model_id": "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest"
+      "comparison_purpose": "Fast everyday German/French office assistant control.",
+      "expected_base_model_id": "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl:latest",
+      "product_system_prompt_sha256": "8668a02c548b5c2b69c7ed7a111231f26cf2c28d313737cd65c9740f28866d02"
     },
     {
       "id": "documents-control",
@@ -66,10 +46,13 @@
         "top_p": 0.95,
         "top_k": 64
       },
-      "system_prompt_sha256": "f1608ea36db3e02720f763d4ae60e58ead8598a7509fed2ba2d8fe7c6bc74701",
-      "expected_request_policy": {},
+      "system_prompt_sha256": "2cb15d7363e7fd57e168ae61fb5f1e185d2d627e5de04dadbd019ff187bb098d",
+      "expected_request_policy": {
+        "num_keep": 1024
+      },
       "comparison_purpose": "Document-grounded answer model control after retrieval is frozen.",
-      "expected_base_model_id": "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl:latest"
+      "expected_base_model_id": "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl:latest",
+      "product_system_prompt_sha256": "ed335dcb490af2d2089d8f03e456eef0d140015b5c6dba212c3b018ee29be3c3"
     },
     {
       "id": "higher-quality-control",
@@ -88,8 +71,9 @@
         "min_p": 0.0,
         "repeat_penalty": 1.0
       },
-      "system_prompt_sha256": "2934224339d943d5a4a2c99843104789e1e67d2a36fc1a85ee85f62ac368996e",
+      "system_prompt_sha256": "72120d3ea6dadc1e2bf02829c31a2a7d40aef9737d643d6a73def68bf046e9d7",
       "expected_request_policy": {
+        "num_keep": 512,
         "think": true,
         "temperature": 0.7,
         "top_p": 0.8,
@@ -100,7 +84,8 @@
         "max_tokens": 6144
       },
       "comparison_purpose": "Higher-quality office control; DEVICE research retained think=true and independently reproduced presence_penalty=1.5 as the source candidate for runaway-reasoning mitigation.",
-      "expected_base_model_id": "prod-qwen35-9b-unsloth-q6-k:latest"
+      "expected_base_model_id": "prod-qwen35-9b-unsloth-q6-k:latest",
+      "product_system_prompt_sha256": "05e09736fc94be5b1b661fd9dcb8c1bb479528e8995dc4d3be83d7bc80807732"
     },
     {
       "id": "structured-control",
@@ -119,8 +104,9 @@
         "min_p": 0.0,
         "repeat_penalty": 1.0
       },
-      "system_prompt_sha256": "2934224339d943d5a4a2c99843104789e1e67d2a36fc1a85ee85f62ac368996e",
+      "system_prompt_sha256": "72120d3ea6dadc1e2bf02829c31a2a7d40aef9737d643d6a73def68bf046e9d7",
       "expected_request_policy": {
+        "num_keep": 512,
         "think": false,
         "temperature": 0.7,
         "top_p": 0.8,
@@ -131,7 +117,8 @@
         "max_tokens": 6144
       },
       "comparison_purpose": "Strict structured-output control with reasoning disabled.",
-      "expected_base_model_id": "prod-qwen35-9b-unsloth-q6-k:latest"
+      "expected_base_model_id": "prod-qwen35-9b-unsloth-q6-k:latest",
+      "product_system_prompt_sha256": "52fb24ee54dfd6cb9f1e4f462c7b059eadcab6ce847253e77268e15a613e5aa4"
     },
     {
       "id": "deep-control",
@@ -148,12 +135,15 @@
         "top_p": 1.0,
         "top_k": 0
       },
-      "system_prompt_sha256": "16ea8427321e8bdca766d0b5109b17cf16c1897747859036f1e4df023b61b7ea",
+      "system_prompt_sha256": "6eda89cd01f2fca89212e4ef79cd085e8537e0564afb985d8579fe4a3652e444",
       "expected_request_policy": {
-        "keep_alive": "2m"
+        "num_keep": 512,
+        "keep_alive": "2m",
+        "think": "medium"
       },
       "comparison_purpose": "Deep reasoning control; test whether tuned Qwen 9B can remove this separate role.",
-      "expected_base_model_id": "prod-gpt-oss20b-ggml-org-mxfp4:latest"
+      "expected_base_model_id": "prod-gpt-oss20b-ggml-org-mxfp4:latest",
+      "product_system_prompt_sha256": "b481f6c901a84db418d6459446b4b586351fa5b46eb0009d66bdd22b07a76bd9"
     },
     {
       "id": "translation-de-fr-control",
@@ -170,7 +160,9 @@
         "temperature": 0
       },
       "expected_request_policy": {
-        "max_tokens": 2048
+        "num_keep": 512,
+        "max_tokens": 2048,
+        "stream_response": false
       },
       "comparison_purpose": "Deterministic DE→FR translation control.",
       "product_system_prompt_sha256": "1d5759e7110efeee7f076717039bdc0cc3bf8f70e965fab7f431c8227b14fdd3",
@@ -191,7 +183,9 @@
         "temperature": 0
       },
       "expected_request_policy": {
-        "max_tokens": 2048
+        "num_keep": 512,
+        "max_tokens": 2048,
+        "stream_response": false
       },
       "comparison_purpose": "Deterministic FR→DE translation control.",
       "product_system_prompt_sha256": "1d5759e7110efeee7f076717039bdc0cc3bf8f70e965fab7f431c8227b14fdd3",
@@ -216,9 +210,12 @@
       "expected_request_policy": {},
       "comparison_purpose": "Open WebUI title/tag/retrieval-query task control.",
       "expected_task_state": {
-        "TASK_MODEL": "task-lfm25-1.2b-instruct-liquidai-q6-k:latest",
-        "TASK_MODEL_EXTERNAL": null,
-        "TASK_MODEL_PARAMS": {},
+        "SYSTEM_MODEL": "task-lfm25-1.2b-instruct-liquidai-q6-k:latest",
+        "SYSTEM_MODEL_EXTERNAL": null,
+        "SYSTEM_MODEL_PARAMS": {},
+        "TITLE_GENERATION_MODEL": "",
+        "TAGS_GENERATION_MODEL": "",
+        "QUERY_GENERATION_MODEL": "",
         "ENABLE_TITLE_GENERATION": true,
         "ENABLE_TAGS_GENERATION": true,
         "ENABLE_FOLLOW_UP_GENERATION": false,
@@ -426,13 +423,11 @@
     {
       "id": "nemotron-3.5-bolt-e4b-uncensored-generalist",
       "upstream": "AtomicChat/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-GGUF",
-      "package_state": "production-candidate",
+      "package_state": "package-managed",
       "target_roles": [
-        "generalist",
-        "standard",
-        "higher-quality"
+        "generalist"
       ],
-      "note": "User-directed Q6_K generalist candidate; must be qualified as behavior-modified community weights."
+      "note": "Moved from production candidate to experiments in 0.20.0-7 (DEC-059); behavior-modified community weights, testing exposure only."
     },
     {
       "id": "granite-4.2-3b",
@@ -530,6 +525,35 @@
         "retrieval-embedding"
       ],
       "note": "Direct retrieval challenger to Jina v5 small."
+    },
+    {
+      "id": "exp-minicpm5-15b-a2.5b-openbmb-q4-k-m",
+      "upstream": "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+      "package_state": "package-managed",
+      "target_roles": [
+        "higher-quality",
+        "structured"
+      ],
+      "note": "MiniCPM5 reasoning comparison. Use thinking off for the separate Structured run."
+    },
+    {
+      "id": "exp-hy-mt3-7b-tencent-q4-k-m",
+      "upstream": "tencent/Hy-MT3-7B-GGUF",
+      "package_state": "package-managed",
+      "target_roles": [
+        "translation"
+      ],
+      "note": "Hy-MT3 translation comparison. Use the translation benchmark for explicit DE/FR direction."
+    },
+    {
+      "id": "exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs",
+      "upstream": "unsloth/Qwen3.6-35B-A3B-GGUF",
+      "package_state": "package-managed",
+      "target_roles": [
+        "standard",
+        "documents-rag"
+      ],
+      "note": "Qwen3.6 IQ2_XXS memory comparison with Standard and Documents."
     }
   ]
 }

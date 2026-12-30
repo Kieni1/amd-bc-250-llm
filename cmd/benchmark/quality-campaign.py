@@ -20,6 +20,7 @@ import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterable
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,7 @@ def role_policy(item: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     params = item.get("params") if isinstance(item.get("params"), dict) else {}
     custom = params.get("custom_params") if isinstance(params.get("custom_params"), dict) else {}
     policy = dict(custom)
-    for key in ("max_tokens", "keep_alive"):
+    for key in ("max_tokens", "keep_alive", "stream_response"):
         if key in params:
             policy[key] = params[key]
     system = params.get("system") if isinstance(params.get("system"), str) else None
@@ -1170,7 +1171,7 @@ def evidence_text_present(evidence: dict[str, Any], texts: dict[str, str]) -> tu
     contains = evidence.get("contains")
     if not isinstance(contains, str) or not contains:
         return False, "evidence entry needs a non-empty contains anchor"
-    if contains not in texts.get(doc_id, ""):
+    if not exact_match(contains, texts.get(doc_id, "")):
         return False, f"anchor not found in Tika extraction for {doc_id}: {contains!r}"
     return True, ""
 
@@ -1308,8 +1309,8 @@ def load_arms(path: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     arms = document.get("arms")
     if document.get("schema") != 1 or not isinstance(arms, list) or not arms:
         raise BenchmarkError("retrieval arms require schema=1 and non-empty arms")
-    if len(arms) > 8:
-        raise BenchmarkError("retrieval arms must remain bounded to at most 8 named arms")
+    if len(arms) > 10:
+        raise BenchmarkError("retrieval arms must remain bounded to at most 10 named arms")
     by_id: dict[str, dict[str, Any]] = {}
     for arm in arms:
         if not isinstance(arm, dict) or not isinstance(arm.get("id"), str) or not arm["id"]:
@@ -1371,6 +1372,8 @@ def load_rankings(path: Path) -> dict[str, dict[str, Any]]:
             for key in ("chunk_id", "document_id", "text"):
                 if not isinstance(chunk.get(key), str) or not chunk[key]:
                     raise BenchmarkError(f"ranking {qid}: chunk {index} requires {key}")
+            if "page" in chunk and (type(chunk["page"]) is not int or chunk["page"] < 1):
+                raise BenchmarkError(f"ranking {qid}: invalid page")
             if chunk["chunk_id"] in seen_chunks:
                 raise BenchmarkError(
                     f"ranking {qid}: duplicate chunk_id {chunk['chunk_id']}"
@@ -1392,11 +1395,21 @@ def validate_ranking_documents(
                 )
 
 
+def exact_match(value: str, text: str) -> bool:
+    if not value.strip():
+        return False
+    start = r"(?<![\w-])(?<!\d[.,])" if value[0].isdigit() else r"(?<![\w-])"
+    end = r"(?![\w-]|[.,]\d)" if value[-1].isdigit() else r"(?![\w-])"
+    return re.search(start + re.escape(value) + end, text) is not None
+
+
 def evidence_matches(evidence: dict[str, Any], chunk: dict[str, Any]) -> bool:
     if chunk.get("document_id") != evidence.get("document_id"):
         return False
+    if "page" in evidence and evidence["page"] != chunk.get("page"):
+        return False
     contains = evidence.get("contains")
-    return contains is None or (isinstance(contains, str) and contains in str(chunk.get("text") or ""))
+    return contains is None or (isinstance(contains, str) and exact_match(contains, str(chunk.get("text") or "")))
 
 
 def first_relevant_rank(question: dict[str, Any], chunks: list[dict[str, Any]]) -> int | None:
@@ -1426,23 +1439,24 @@ def retrieval_case(question: dict[str, Any], chunks: list[dict[str, Any]], top_k
     required = question.get("required_evidence", [])
     acceptable = question.get("acceptable_evidence", [])
     conflicting = question.get("conflicting_evidence", [])
-    required_recovered = all(any(evidence_matches(item, chunk) for chunk in selected) for item in required)
+    required_recovered = bool(required) and all(any(evidence_matches(item, chunk) for chunk in selected) for item in required)
     acceptable_recovered = any(any(evidence_matches(item, chunk) for chunk in selected) for item in acceptable)
     support_ok = (required_recovered or acceptable_recovered) if supported else True
     conflict_count = sum(any(evidence_matches(item, chunk) for item in conflicting) for chunk in selected)
-    text = "\n".join(str(chunk.get("text") or "") for chunk in selected)
+    relevant = [chunk for chunk in selected if any(evidence_matches(ev, chunk) for ev in required + acceptable)]
     exact_checks: dict[str, bool] = {}
     for kind, values in (question.get("exact_values") or {}).items():
         if isinstance(values, list):
             for value in values:
                 if isinstance(value, str):
-                    exact_checks[f"{kind}:{value}"] = value in text
+                    exact_checks[f"{kind}:{value}"] = any(exact_match(value, chunk["text"]) for chunk in relevant)
     exact_ok = all(exact_checks.values()) if exact_checks else True
     return {
         "first_relevant_rank": first_rank,
         "recall_eligible": supported,
         "recall_at_1": (first_rank is not None and first_rank <= 1) if supported else None,
         "recall_at_3": (first_rank is not None and first_rank <= 3) if supported else None,
+        "recall_at_6": (first_rank is not None and first_rank <= 6) if supported else None,
         "recall_at_5": (first_rank is not None and first_rank <= 5) if supported else None,
         "reciprocal_rank": (
             0.0 if first_rank is None else 1.0 / first_rank
@@ -1453,7 +1467,7 @@ def retrieval_case(question: dict[str, Any], chunks: list[dict[str, Any]], top_k
         "conflicting_chunks": conflict_count,
         "exact_checks": exact_checks,
         "exact_values_ok": exact_ok,
-        "overall": support_ok and exact_ok,
+        "overall": support_ok and exact_ok and not conflict_count,
     }
 
 
@@ -1513,6 +1527,8 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
             failure_kinds.append("support-recall")
         if not score["exact_values_ok"]:
             failure_kinds.append("exact-value-recall")
+        if score["conflicting_chunks"]:
+            failure_kinds.append("conflicting-evidence")
         outcome = "pass" if not failure_kinds else "quality-fail"
         failures += int(bool(failure_kinds))
         metrics = {
@@ -1523,6 +1539,9 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
             else None,
             "recall_at_3": int(score["recall_at_3"])
             if score["recall_at_3"] is not None
+            else None,
+            "recall_at_6": int(score["recall_at_6"])
+            if score["recall_at_6"] is not None
             else None,
             "recall_at_5": int(score["recall_at_5"])
             if score["recall_at_5"] is not None
@@ -1543,14 +1562,14 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
                     **score["exact_checks"],
                 },
                 metrics=metrics, arm_id=args.arm, language_pair=pair, query_language=question["query_language"],
-                ranked_chunks=[{key: chunk.get(key) for key in ("chunk_id", "document_id", "score")} for chunk in chunks[: int(arm["top_k"])]],
+                ranked_chunks=[{key: chunk.get(key) for key in ("chunk_id", "document_id", "page", "score")} for chunk in chunks[: int(arm["top_k"])]],
             ),
         )
         rows.append({"question_id": qid, "language_pair": pair, **score})
         recall_text = (
             f"R@1={int(score['recall_at_1'])} "
             f"R@3={int(score['recall_at_3'])} "
-            f"R@5={int(score['recall_at_5'])}"
+            f"R@5={int(score['recall_at_5'])} R@6={int(score['recall_at_6'])}"
             if score["recall_eligible"]
             else "recall=N/A"
         )
@@ -1577,6 +1596,7 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
         "recall_eligible_questions": len(recall_rows),
         "recall_at_1": mean(float(row["recall_at_1"]) for row in recall_rows),
         "recall_at_3": mean(float(row["recall_at_3"]) for row in recall_rows),
+        "recall_at_6": mean(float(row["recall_at_6"]) for row in recall_rows),
         "recall_at_5": mean(float(row["recall_at_5"]) for row in recall_rows),
         "mrr": mean(float(row["reciprocal_rank"]) for row in recall_rows),
         "by_language_pair": {
@@ -1592,6 +1612,11 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
                 ),
                 "recall_at_3": mean(
                     float(row["recall_at_3"])
+                    for row in group
+                    if row["recall_eligible"]
+                ),
+                "recall_at_6": mean(
+                    float(row["recall_at_6"])
                     for row in group
                     if row["recall_eligible"]
                 ),
@@ -1614,7 +1639,7 @@ def run_retrieval_score(args: argparse.Namespace) -> int:
     )
     write_result_summary(paths.results_jsonl, category="retrieval-only", expected_case_ids=question_ids)
     finalize_benchmark_metadata(paths.meta_json)
-    print(f"Aggregate R@1={aggregate['recall_at_1']:.3f} R@3={aggregate['recall_at_3']:.3f} R@5={aggregate['recall_at_5']:.3f} MRR={aggregate['mrr']:.3f}")
+    print(f"Aggregate R@1={aggregate['recall_at_1']:.3f} R@3={aggregate['recall_at_3']:.3f} R@5={aggregate['recall_at_5']:.3f} R@6={aggregate['recall_at_6']:.3f} MRR={aggregate['mrr']:.3f}")
     print(f"Result directory: {paths.root}")
     return 0 if failures == 0 else 3
 
@@ -1652,7 +1677,7 @@ def retrieval_result_record(result_dir: Path) -> dict[str, Any]:
             raise BenchmarkError(f"retrieval result fixture mismatch for {key}: {fixture}")
     if retrieval.get("corpus_id") != meta.get("corpus_id"):
         raise BenchmarkError(f"retrieval result corpus identity mismatch: {result_dir}")
-    for key in ("recall_at_1", "recall_at_3", "recall_at_5", "mrr"):
+    for key in ("recall_at_1", "recall_at_3", "recall_at_5", "recall_at_6", "mrr"):
         if not isinstance(retrieval.get(key), (int, float)):
             raise BenchmarkError(f"retrieval result has invalid {key}: {result_dir}")
     if not isinstance(retrieval.get("by_language_pair"), dict):
@@ -1670,6 +1695,7 @@ def retrieval_result_record(result_dir: Path) -> dict[str, Any]:
         else retrieval.get("quality_failures", 0),
         "recall_at_1": retrieval.get("recall_at_1"),
         "recall_at_3": retrieval.get("recall_at_3"),
+        "recall_at_6": retrieval.get("recall_at_6"),
         "recall_at_5": retrieval.get("recall_at_5"),
         "mrr": retrieval.get("mrr"),
         "by_language_pair": retrieval.get("by_language_pair", {}),
@@ -1728,6 +1754,7 @@ def run_retrieval_compare(args: argparse.Namespace) -> int:
                 metrics={
                     "recall_at_1": item["recall_at_1"],
                     "recall_at_3": item["recall_at_3"],
+                    "recall_at_6": item["recall_at_6"],
                     "recall_at_5": item["recall_at_5"],
                     "mrr": item["mrr"],
                     "quality_failures": item["quality_failures"],
@@ -1738,7 +1765,7 @@ def run_retrieval_compare(args: argparse.Namespace) -> int:
         )
         print(
             f"{arm_id}: R@1={item['recall_at_1']:.3f} R@3={item['recall_at_3']:.3f} "
-            f"R@5={item['recall_at_5']:.3f} MRR={item['mrr']:.3f} "
+            f"R@5={item['recall_at_5']:.3f} R@6={item['recall_at_6']:.3f} MRR={item['mrr']:.3f} "
             f"quality_failures={item['quality_failures']}"
         )
     write_result_summary(paths.results_jsonl, category="retrieval-compare", expected_case_ids=arm_ids)
@@ -1812,6 +1839,7 @@ def run_retrieval_freeze(args: argparse.Namespace) -> int:
         "selected_metrics": {
             "recall_at_1": selected["recall_at_1"],
             "recall_at_3": selected["recall_at_3"],
+            "recall_at_6": selected["recall_at_6"],
             "recall_at_5": selected["recall_at_5"],
             "mrr": selected["mrr"],
             "quality_failures": selected["quality_failures"],
@@ -1842,6 +1870,7 @@ def run_retrieval_freeze(args: argparse.Namespace) -> int:
             metrics={
                 "recall_at_1": selected["recall_at_1"],
                 "recall_at_3": selected["recall_at_3"],
+                "recall_at_6": selected["recall_at_6"],
                 "recall_at_5": selected["recall_at_5"],
                 "mrr": selected["mrr"],
             },
@@ -1968,17 +1997,17 @@ def oracle_checks(answer: str, oracle: dict[str, Any]) -> tuple[dict[str, bool],
     checks: dict[str, bool] = {}
     failures: list[str] = []
     for value in oracle.get("required", []) if isinstance(oracle, dict) else []:
-        ok = isinstance(value, str) and value in answer
+        ok = isinstance(value, str) and exact_match(value, answer)
         checks[f"required:{value}"] = ok
         if not ok:
             failures.append(f"missing required answer value: {value}")
     for index, group in enumerate(oracle.get("required_any_groups", []) if isinstance(oracle, dict) else []):
-        ok = isinstance(group, list) and any(isinstance(value, str) and value in answer for value in group)
+        ok = isinstance(group, list) and any(isinstance(value, str) and exact_match(value, answer) for value in group)
         checks[f"required_any_group:{index}"] = ok
         if not ok:
             failures.append(f"missing required answer group {index}")
     for value in oracle.get("forbidden", []) if isinstance(oracle, dict) else []:
-        ok = isinstance(value, str) and value not in answer
+        ok = isinstance(value, str) and not exact_match(value, answer)
         checks[f"forbidden_absent:{value}"] = ok
         if not ok:
             failures.append(f"forbidden answer value present: {value}")
@@ -1999,8 +2028,9 @@ def fixed_prompt(case: dict[str, Any]) -> str:
     )
 
 
-def replay_request(client: OllamaClient, model: str, case: dict[str, Any], num_predict: int) -> dict[str, Any]:
-    policy = request_policy_for_model(model)
+def replay_request(client: OllamaClient, model: str, case: dict[str, Any], num_predict: int,
+                   temperature: float | None = None, system: str | None = None) -> dict[str, Any]:
+    policy = request_policy_for_model("bc250-office-documents" if temperature is not None else model)
     request: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": fixed_prompt(case)}],
@@ -2008,12 +2038,16 @@ def replay_request(client: OllamaClient, model: str, case: dict[str, Any], num_p
         "keep_alive": policy.get("keep_alive", "30m"),
         "options": {"num_predict": int(policy.get("max_tokens", num_predict))},
     }
-    option_keys = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
+    option_keys = ("num_keep", "temperature", "top_p", "top_k", "min_p", "presence_penalty", "repeat_penalty")
     for key in option_keys:
         if key in policy:
             request["options"][key] = policy[key]
     if "think" in policy:
         request["think"] = policy["think"]
+    if temperature is not None:
+        request["options"]["temperature"] = temperature
+    if system:
+        request["messages"].insert(0, {"role": "system", "content": system})
     return client.json_request("/api/chat", request)
 
 
@@ -2025,6 +2059,13 @@ def run_fixed_replay(args: argparse.Namespace) -> int:
         raise BenchmarkError("fixed-evidence bundle requires schema=1 and non-empty cases")
     if not args.models:
         raise BenchmarkError("fixed-replay requires at least one MODEL")
+    temperature = getattr(args, "documents_temperature", None)
+    system = None
+    if temperature is not None:
+        role = product_models()["bc250-office-documents"]
+        if len(args.models) != 1 or args.models[0].removesuffix(":latest") != role["base_model_id"].removesuffix(":latest"):
+            raise BenchmarkError("--documents-temperature requires the single production Documents base")
+        system = role["params"]["system"].replace("{{CURRENT_DATE}}", datetime.now().astimezone().date().isoformat())
     client = OllamaClient(args.ollama_url, args.timeout)
     expected_ids = [f"{model}:{case['id']}" for model in args.models for case in cases]
     paths = prepare_result_dir("fixed-evidence-replay", args.output_dir, expected_case_ids=expected_ids)
@@ -2034,7 +2075,8 @@ def run_fixed_replay(args: argparse.Namespace) -> int:
         benchmark_metadata(
             "fixed-evidence-replay", benchmark_version=BENCHMARK_VERSION,
             models=[{"model": model, "digest": client.digest(model)} for model in args.models],
-            options={"ollama_url": args.ollama_url, "default_num_predict": args.num_predict},
+            options={"ollama_url": args.ollama_url, "default_num_predict": args.num_predict,
+                     "documents_temperature": temperature, "documents_system": system},
             corpus_id=bundle.get("corpus_id"), arm=bundle.get("arm"),
         ),
     )
@@ -2043,7 +2085,7 @@ def run_fixed_replay(args: argparse.Namespace) -> int:
         for case in cases:
             case_key = f"{model}:{case['id']}"
             try:
-                response = replay_request(client, model, case, args.num_predict)
+                response = replay_request(client, model, case, args.num_predict, temperature, system)
             except BenchmarkError as exc:
                 append_result(
                     paths.results_jsonl,
@@ -2060,6 +2102,10 @@ def run_fixed_replay(args: argparse.Namespace) -> int:
             thinking = str(message.get("thinking") or "")
             checks, failures = oracle_checks(answer, case.get("answer_oracle") if isinstance(case.get("answer_oracle"), dict) else {})
             result_type = "qualification" if checks else "measurement"
+            if temperature is not None:
+                checks["complete_answer"] = bool(answer.strip()) and response.get("done_reason") == "stop"
+                if not checks["complete_answer"]:
+                    failures.append("empty, truncated or unverified Documents response")
             outcome = "pass" if not failures else "quality-fail"
             quality_failures += int(bool(failures))
             append_result(
@@ -2069,6 +2115,7 @@ def run_fixed_replay(args: argparse.Namespace) -> int:
                     result_type=result_type, outcome=outcome, failure_kinds=["answer-oracle"] if failures else [], diagnostics=failures,
                     checks=checks, metrics={"answer_chars": len(answer), "thinking_chars": len(thinking)},
                     question_id=case["id"], response=answer, thinking=thinking, done_reason=response.get("done_reason"),
+                    documents_temperature=temperature,
                 ),
             )
             print(f"{case_key}: {'PASS' if not failures else 'QUALITY-FAIL'}")
@@ -2147,6 +2194,8 @@ def parser() -> argparse.ArgumentParser:
     replay.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     replay.add_argument("--timeout", type=float, default=180.0)
     replay.add_argument("--num-predict", type=int, default=1024)
+    replay.add_argument("--documents-temperature", type=float, choices=(0.3, 0.5, 1.0),
+                        help="Use the Office Documents preset on fixed evidence at the specified temperature")
     replay.add_argument("--output-dir")
     return root
 
