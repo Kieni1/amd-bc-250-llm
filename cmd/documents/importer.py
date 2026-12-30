@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import mimetypes
@@ -9,6 +10,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import date
@@ -244,13 +246,8 @@ def validate_document_metadata(
     for field in ("approved_on", "effective_from"):
         if str(meta.get(field, "")).strip():
             validate_iso_date(meta[field], field)
-    if active and str(meta.get("review_required", "false")).strip().lower() in {
-        "1",
-        "true",
-        "yes",
-        "on",
-    }:
-        raise ValueError("active Markdown must not have review_required=true")
+    if active and str(meta.get("review_required", "")).strip().lower() != "false":
+        raise ValueError("review_required=true or invalid approval: active Markdown requires review_required=false")
     translation_of = str(meta.get("translation_of", "")).strip()
     if lane == "translation" and active and not translation_of:
         raise ValueError("active French translation must reference a German revision ID in translation_of")
@@ -357,6 +354,7 @@ def discover(root: Path) -> tuple[list[Document], list[str]]:
                         raise ValueError("active Markdown must not be a symlink")
                     meta = front_matter(path)
                     lane, language = validate_document_metadata(meta, active=True)
+                    validate_body(path, meta)
                     source_file = str(meta.get("source_file", "")).strip()
                     source_sha256 = str(meta.get("source_sha256", "")).strip().lower()
                     if not source_file:
@@ -391,7 +389,19 @@ def groups(docs: list[Document]) -> dict[str, list[Document]]:
     return result
 
 
-def validate_diff_result(result: object) -> dict[str, object]:
+def body_checksum(body: str) -> str:
+    return hashlib.sha256(body.strip().encode("utf-8")).hexdigest()
+
+
+def validate_body(path: Path, meta: dict) -> None:
+    parts = re.split(r"(?m)^---[ \t]*$", path.read_text(encoding="utf-8"), maxsplit=2)
+    if len(parts) != 3 or not parts[-1].strip():
+        raise ValueError(f"{path.name}: empty Markdown body")
+    if "bc250_review_sha256" in meta and body_checksum(parts[-1]) != meta["bc250_review_sha256"]:
+        raise ValueError(f"{path.name}: body changed after review")
+
+
+def validate_diff_result(result: object, docs=None) -> dict[str, object]:
     """Validate the Open WebUI incremental-sync response before using it."""
     if not isinstance(result, dict):
         raise TypeError("invalid sync diff response")
@@ -415,17 +425,27 @@ def validate_diff_result(result: object) -> dict[str, object]:
                     raise RuntimeError(
                         f"Open WebUI sync diff {key}[{index}] is missing a valid {id_key}"
                     )
-    if "unmodified_count" in result:
-        try:
-            unchanged = int(result["unmodified_count"])
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError(
-                "Open WebUI sync diff unmodified_count must be an integer"
-            ) from exc
-        if unchanged < 0:
-            raise RuntimeError(
-                "Open WebUI sync diff unmodified_count must not be negative"
-            )
+    unchanged = result.get("unmodified_count")
+    if type(unchanged) is not int:
+        raise RuntimeError("Open WebUI sync diff unmodified_count must be an integer")
+    if unchanged < 0:
+        raise RuntimeError("Open WebUI sync diff unmodified_count must not be negative")
+    if not {"added", "modified", "deleted"} <= result.keys():
+        raise RuntimeError("incomplete sync diff")
+    changed = result["added"] + result["modified"]
+    names = [row["filename"] for row in changed]
+    ids = [row["file_id"] for row in result["deleted"]] + [row["stale_file_id"] for row in result["modified"]]
+    if len(set(ids)) != len(ids) or len(set(names)) != len(names) or any(
+        not re.fullmatch(r"[a-zA-Z0-9_-]+", fid) for fid in ids
+    ) or any(row.get("path") for row in changed):
+        raise RuntimeError("ambiguous sync diff")
+    if docs is not None:
+        local = {doc.path.name for doc in docs}
+        if any(not isinstance(row.get("filename"), str) or not row["filename"].strip()
+               or row["filename"] in local for row in result["deleted"]):
+            raise RuntimeError("invalid or active deletion target")
+        if len(local) != len(docs) or not set(names) <= local or len(names) + unchanged != len(local):
+            raise RuntimeError("sync diff does not account for local manifest")
     return result
 
 
@@ -546,13 +566,15 @@ class OpenWebUI:
         exact: list[dict[str, object]] = []
         page = 1
         seen = 0
+        ids = set()
+        expected_total = None
         while True:
             result = self._request(
                 "GET", f"/api/v1/knowledge/search?query={quote(name)}&page={page}"
             )
             if not isinstance(result, dict):
                 raise TypeError("Open WebUI knowledge search response must be an object")
-            items = result.get("items", [])
+            items = result.get("items")
             if not isinstance(items, list):
                 raise TypeError(
                     "Open WebUI knowledge search response field 'items' must be a list"
@@ -565,12 +587,16 @@ class OpenWebUI:
                 if item.get("name") == name
             )
             seen += len(items)
-            total_raw = result.get("total")
-            try:
-                total = int(total_raw) if total_raw is not None else seen
-            except (TypeError, ValueError):
-                total = seen
-            if not items or seen >= total:
+            total = result.get("total")
+            for row in items:
+                fid = row.get("id")
+                if not isinstance(fid, str) or not fid.strip() or fid in ids or not isinstance(row.get("name"), str):
+                    raise RuntimeError("knowledge search missing a valid id or duplicate result")
+                ids.add(fid)
+            if type(total) is not int or total < seen or (expected_total is not None and total != expected_total) or (not items and seen < total):
+                raise RuntimeError("incomplete knowledge search pagination")
+            expected_total = total
+            if seen == total:
                 break
             page += 1
             if page > 10000:
@@ -618,9 +644,9 @@ class OpenWebUI:
             f"/api/v1/knowledge/{knowledge_id}/sync/diff",
             {"manifest": manifest},
         )
-        return validate_diff_result(result)
+        return validate_diff_result(result, docs)
 
-    def upload(self, knowledge_id: str, doc: Document) -> None:
+    def upload(self, knowledge_id: str, doc: Document) -> str:
         # Prevent filename-based multipart header injection. A file name comes
         # from operator-owned corpus state, not a trusted protocol constant.
         if not doc.path.name or any(c in doc.path.name for c in ('\r', '\n', '"')):
@@ -666,33 +692,45 @@ class OpenWebUI:
             raise RuntimeError(
                 f"Open WebUI upload returned invalid JSON for {doc.path.name}"
             ) from exc
-        file_id = str(result.get("id", "")) if isinstance(result, dict) else ""
-        if not file_id:
+        file_id = result.get("id") if isinstance(result, dict) else None
+        if not isinstance(file_id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", file_id):
             raise RuntimeError(f"Open WebUI returned no file id for {doc.path.name}")
-        status_result = self._request("GET", f"/api/v1/files/{file_id}/process/status")
-        if not isinstance(status_result, dict):
-            raise TypeError(
-                f"Open WebUI returned an invalid processing-status response for {doc.path.name}"
-            )
-        status = (
-            status_result.get("status") if isinstance(status_result, dict) else None
-        )
-        if status != "completed":
-            detail = (
-                status_result.get("error") if isinstance(status_result, dict) else None
-            )
-            suffix = f": {detail}" if detail else ""
-            raise RuntimeError(
-                f"Open WebUI processing did not complete for {doc.path.name} (status={status!r}){suffix}"
-            )
+        # The caller must persist the ID before any more network requests.
+        # verify_file checks both the processing status and file metadata.
+        return file_id
+
+    def fingerprint(self):
+        config = self._request("GET", "/api/v1/retrieval/config")
+        embed = self._request("GET", "/api/v1/retrieval/embedding")
+        keys = ("TEXT_SPLITTER", "CHUNK_SIZE", "CHUNK_OVERLAP", "CHUNK_MIN_SIZE_TARGET",
+                "ENABLE_MARKDOWN_HEADER_TEXT_SPLITTER", "CONTENT_EXTRACTION_ENGINE")
+        embedding_keys = ("RAG_EMBEDDING_MODEL", "RAG_EMBEDDING_ENGINE",
+                          "RAG_EMBEDDING_QUERY_PREFIX", "RAG_EMBEDDING_CONTENT_PREFIX")
+        if (not isinstance(config, dict) or not isinstance(embed, dict)
+                or not set(keys) <= config.keys() or not set(embedding_keys) <= embed.keys()):
+            raise RuntimeError("incomplete retrieval or embedding configuration")
+        values = {key: config[key] for key in keys}
+        values.update({key: embed[key] for key in embedding_keys})
+        return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+    def verify_file(self, fid, name, digest):
+        row = self._request("GET", f"/api/v1/files/{fid}")
+        status = self._request("GET", f"/api/v1/files/{fid}/process/status")
+        if (not isinstance(row, dict) or not isinstance(status, dict) or not isinstance(row.get("meta"), dict)
+                or row.get("id") != fid or row.get("filename") != name
+                or (row.get("meta") or {}).get("file_hash") != digest
+                or status.get("status") != "completed"):
+            raise RuntimeError(f"unverified remote file {fid}: check identity, hash and processing")
 
     def cleanup(self, knowledge_id: str, file_ids: list[str]) -> None:
         if file_ids:
-            self._request(
+            result = self._request(
                 "POST",
                 f"/api/v1/knowledge/{knowledge_id}/sync/cleanup",
                 {"file_ids": file_ids, "dir_ids": []},
             )
+            if not isinstance(result, dict) or result.get("status") is not True:
+                raise RuntimeError("cleanup not confirmed")
 
 
 def is_loopback_url(url: str) -> bool:
@@ -774,7 +812,167 @@ def token_from(args: object) -> str:
     return read_protected_token_file(PACKAGE_API_KEY)
 
 
-def sync(
+def ledger(root, url):
+    path = root / ".bc250_sync.json"
+    if path.is_symlink():
+        raise RuntimeError("unsafe sync ledger")
+    if not path.exists():
+        return {}
+    if not path.is_file() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.geteuid():
+        raise RuntimeError("sync ledger must be private and owned by the operator")
+    data = json.loads(path.read_text())
+    if (not isinstance(data, dict) or data.get("url") != url.rstrip("/")
+            or not isinstance(data.get("records"), dict) or not all(isinstance(r, dict) for r in data["records"].values())):
+        raise RuntimeError("sync ledger endpoint mismatch")
+    return data["records"]
+
+
+def save_ledger(root, url, records):
+    with tempfile.NamedTemporaryFile("w", dir=root, delete=False) as out:
+        json.dump({"url": url.rstrip("/"), "records": records}, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, root / ".bc250_sync.json")
+
+
+def inventory(api, kb_id):
+    """Use actual membership, since sync/diff can collapse same-name files."""
+    remote = {}
+    total = None
+    for page in range(1, 10001):
+        result = api._request("GET", f"/api/v1/knowledge/{kb_id}/files?page={page}")
+        if (not isinstance(result, dict) or type(result.get("total")) is not int
+                or not isinstance(result.get("items"), list)
+                or (total is not None and total != result["total"])):
+            raise RuntimeError("invalid or changing Knowledge inventory")
+        total = result["total"]
+        for row in result["items"]:
+            if not isinstance(row, dict):
+                raise TypeError("invalid Knowledge inventory row")
+            fid, name = row.get("id"), row.get("filename")
+            if (not isinstance(fid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", fid)
+                    or fid in remote or not isinstance(name, str) or not name):
+                raise RuntimeError("missing or duplicate Knowledge file identity")
+            remote[fid] = name
+        if len(remote) == total:
+            return remote
+        if not result["items"] or len(remote) > total:
+            break
+    raise RuntimeError("incomplete Knowledge inventory")
+
+
+MISSING_LEDGER_HINT = (
+    "No ledger entry exists for this file. For a pre-0.21.0 collection, preserve edits and restore "
+    "the uploaded revision. Check membership and reindex before running "
+    "bc250 document ingest --adopt-reindexed. See /usr/share/doc/bc250-llm-server/docs/RAG.md for recovery."
+)
+
+
+def verify_lane(api, kb_id, members, records, fingerprint, remote=None):
+    if remote is None:
+        remote = inventory(api, kb_id)
+    for doc in members:
+        matches = [fid for fid, fn in remote.items() if fn == doc.path.name]
+        if len(matches) != 1:
+            raise RuntimeError(f"missing or ambiguous membership for {doc.path.name}")
+        fid = matches[0]
+        record = records.get(fid, {})
+        digest = _sha256(doc.path)
+        if (record.get("knowledge_id") != kb_id or record.get("name") != doc.kb_name
+                or record.get("filename") != doc.path.name or record.get("normalized") != digest):
+            hint = "" if fid in records else f". {MISSING_LEDGER_HINT}"
+            raise RuntimeError(f"unmanaged or changed remote identity for {doc.path.name}{hint}")
+        if record.get("index") != fingerprint:
+            raise RuntimeError("REINDEX REQUIRED: indexing configuration changed")
+        api.verify_file(fid, doc.path.name, digest)
+    return remote
+
+
+def sync_record(doc, kb_id, digest, fingerprint, *, replaces=None, adopted=False):
+    return {
+        "knowledge_id": kb_id, "name": doc.kb_name, "filename": doc.path.name,
+        "scope": doc.scope, "lane": doc.lane, "revision": revision_identity(front_matter(doc.path)),
+        "source": doc.source_sha256, "normalized": digest, "index": fingerprint,
+        "verified": adopted, "replaces": replaces, "reindex_confirmed": adopted,
+    }
+
+
+def adopt_reindexed(api, grouped, records, fingerprint):
+    """Explicit local-only recovery. Never adopt a changed or ambiguous file."""
+    adopted = {}
+    seen = set()
+    for name, members in grouped.items():
+        kb = api.find_knowledge(name)
+        if kb is None:
+            continue
+        kb_id = kb["id"]
+        if kb_id in seen:
+            raise RuntimeError("multiple lanes refer to the same Knowledge identity")
+        seen.add(kb_id)
+        remote = inventory(api, kb_id)
+        if len(set(remote.values())) != len(remote):
+            raise RuntimeError("duplicate remote filenames: cannot adopt")
+        diff = validate_diff_result(api.diff(kb_id, members), members)
+        if diff["modified"]:
+            raise RuntimeError(
+                "cannot adopt changed files: preserve your edits, restore the uploaded version, "
+                "confirm reindex and adopt, then reapply the edits"
+            )
+        missing = {row["filename"] for row in diff["added"]}
+        by_name = {fn: fid for fid, fn in remote.items()}
+        for doc in members:
+            fn = doc.path.name
+            fid = by_name.get(fn)
+            if fn in missing and not fid:
+                continue
+            if not fid or fn in missing or fid in adopted:
+                raise RuntimeError("ambiguous Knowledge identity during adoption")
+            digest = _sha256(doc.path)
+            previous = records.get(fid)
+            if previous and (previous.get("name") != name or previous.get("knowledge_id") != kb_id
+                             or previous.get("filename") != fn or previous.get("normalized") != digest):
+                raise RuntimeError("existing ownership conflicts with adoption")
+            api.verify_file(fid, fn, digest)
+            adopted[fid] = sync_record(doc, kb_id, digest, fingerprint, adopted=True)
+        if inventory(api, kb_id) != remote:
+            raise RuntimeError("Knowledge membership changed during adoption")
+    if api.fingerprint() != fingerprint:
+        raise RuntimeError("index configuration changed during adoption")
+    return adopted
+
+
+def pending_replacements(api, remote, members, records, kb_id, fingerprint):
+    """Resume only a journaled pair of a verified old ID and its staged successor."""
+    by_name = {}
+    for fid, fn in remote.items():
+        by_name.setdefault(fn, []).append(fid)
+    docs = {doc.path.name: doc for doc in members}
+    retiring = {}
+    for fn, ids in by_name.items():
+        if len(ids) == 1:
+            continue
+        staged = [fid for fid in ids if records.get(fid, {}).get("verified") is False]
+        if len(ids) != 2 or len(staged) != 1 or fn not in docs:
+            raise RuntimeError("duplicate remote filenames: reconcile copies before sync")
+        new_id = staged[0]
+        old_id = records[new_id].get("replaces")
+        old = records.get(old_id, {})
+        if (old_id not in ids or old.get("verified") is not True or old.get("filename") != fn
+                or old.get("knowledge_id") != kb_id or old.get("name") != docs[fn].kb_name):
+            raise RuntimeError("ambiguous staged replacement")
+        verify_lane(api, kb_id, [docs[fn]], records, fingerprint, {new_id: fn})
+        api.verify_file(old_id, fn, old["normalized"])
+        retiring[fn] = old_id
+    return retiring
+
+
+def sync(root, docs, warnings, args):
+    with os.fdopen(os.open(root / ".bc250_sync.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _sync(root, docs, warnings, args)
+
+
+def _sync(
     root: Path, docs: list[Document], warnings: list[str], args: object
 ) -> None:
     validate_sync_endpoint(
@@ -794,6 +992,17 @@ def sync(
     api = OpenWebUI(args.url, token_from(args), args.timeout)
     grouped = groups(docs)
     expected = expected_knowledge(root)
+    records = ledger(root, args.url)
+    fingerprint = api.fingerprint()
+    if getattr(args, "adopt_reindexed", False):
+        if args.prune:
+            raise ValueError("adoption cannot be combined with --prune")
+        adopted = adopt_reindexed(api, grouped, records, fingerprint)
+        if adopted:
+            save_ledger(root, args.url, {**records, **adopted})
+        print(f"Recorded {len(adopted)} matching reindexed files. Run normal ingest for pending work.")
+        return
+    plans = []
     by_key = {(doc.kb_name, doc.path.name): doc for doc in docs}
     # An empty lane may still hold a known superseded revision. Query only
     # those lanes; never infer consent to delete unrelated remote-only data.
@@ -820,71 +1029,103 @@ def sync(
                 f"Open WebUI knowledge response for {name!r} is missing a valid id"
             )
         kb_id = kb_id_raw
-        diff = validate_diff_result(api.diff(kb_id, members))
-        added = diff.get("added", [])
-        modified = diff.get("modified", [])
-        deleted = diff.get("deleted", [])
-        assert isinstance(added, list) and isinstance(modified, list) and isinstance(deleted, list)
-        unchanged = int(diff.get("unmodified_count", 0) or 0)
-        print(
-            f"  {len(added)} added, {len(modified)} changed, {unchanged} unchanged, {len(deleted)} stale remote"
-        )
+        if any(plan[1] == kb_id for plan in plans):
+            raise RuntimeError("multiple lanes refer to the same Knowledge identity")
+        diff = validate_diff_result(api.diff(kb_id, members), members)
+        remote = inventory(api, kb_id)
+        for fid, fn in remote.items():
+            pending = records.get(fid, {})
+            if (pending.get("verified") is False and pending.get("knowledge_id") == kb_id
+                    and pending.get("name") == name and pending.get("filename") == fn):
+                doc = by_key.get((name, fn))
+                if doc is None or _sha256(doc.path) != pending.get("normalized"):
+                    raise RuntimeError(
+                        f"{fn}: interrupted upload. Preserve your edits, restore the staged version "
+                        f"(SHA-256 {pending.get('normalized')}), rerun ingest, then reapply the edits."
+                    )
+        retiring = pending_replacements(api, remote, members, records, kb_id, fingerprint)
+        # The upstream filename diff may select either copy of an interrupted pair.
+        modified = [row for row in diff["modified"] if row["filename"] not in retiring]
+        changes = diff["added"] + modified
+        if any(row["filename"] in remote.values() for row in diff["added"]):
+            raise RuntimeError("added file already exists in Knowledge")
+        if len(remote) - len(retiring) != diff["unmodified_count"] + len(diff["modified"]) + len(diff["deleted"]):
+            raise RuntimeError("inventory and diff counts disagree")
+        remove = set(retiring.values())
+        for row in modified + diff["deleted"]:
+            if "stale_file_id" in row and "file_id" in row:
+                raise RuntimeError("ambiguous deletion identity")
+            fid = row.get("stale_file_id") or row["file_id"]
+            fn = row.get("filename")
+            if remote.get(fid) != fn or not fn:
+                raise RuntimeError("remote inventory disagrees with sync diff")
+            record = records.get(fid, {})
+            owned = (record.get("knowledge_id") == kb_id and record.get("name") == name
+                     and record.get("filename") == fn and record.get("verified") is True)
+            if fid in records and not owned:
+                raise RuntimeError("inconsistent ownership record")
+            if "stale_file_id" in row:
+                if not owned:
+                    raise RuntimeError(f"refusing unmanaged replacement: {fn}. {MISSING_LEDGER_HINT}")
+            elif not args.prune:
+                directory = superseded_dirs.get(name)
+                if not owned or not directory or Path(fn).name != fn:
+                    continue
+                old = directory / fn
+                if old.is_symlink() or not old.is_file() or _sha256(old) != record["normalized"]:
+                    continue
+            if owned:
+                api.verify_file(fid, fn, record["normalized"])
+            remove.add(fid)
+        changed = {row["filename"] for row in changes}
+        kept = {fid: fn for fid, fn in remote.items() if fid not in remove}
+        verify_lane(api, kb_id, [d for d in members if d.path.name not in changed], records, fingerprint, kept)
+        plans.append((name, kb_id, members, changes, remove, remote))
 
-        for item in added:
-            assert isinstance(item, dict)
-            filename = str(item["filename"])
-            doc = by_key.get((name, filename))
-            if doc is None:
-                raise RuntimeError(
-                    f"Open WebUI sync diff added references unknown local file {filename!r} in {name!r}"
-                )
-            print(f"  upload:  {doc.path.name}")
-            api.upload(kb_id, doc)
-        for item in modified:
-            assert isinstance(item, dict)
-            filename = str(item["filename"])
-            doc = by_key.get((name, filename))
-            if doc is None:
-                raise RuntimeError(
-                    f"Open WebUI sync diff modified references unknown local file {filename!r} in {name!r}"
-                )
-            print(f"  replace: {doc.path.name}")
-            api.upload(kb_id, doc)
-            try:
-                api.cleanup(kb_id, [str(item["stale_file_id"])])
-            except RuntimeError as exc:
-                raise RuntimeError(
-                    f"replacement upload succeeded for {doc.path.name}, but stale remote cleanup failed; "
-                    "the new copy was kept and the old copy may still exist. Fix the API/permission problem "
-                    "and rerun ingest; do not use --prune unless unrelated local deletions should also be removed."
-                ) from exc
-
-        if deleted:
-            if args.prune:
-                ids = [str(item["file_id"]) for item in deleted]
-                print(f"  prune:   {len(ids)} stale remote file(s)")
-                api.cleanup(kb_id, ids)
-            else:
-                # Only lifecycle-proven superseded files are safe to remove
-                # automatically. Other remote files may be operator-owned and
-                # still require explicit --prune consent.
-                superseded = superseded_dirs.get(name)
-                known = {
-                    str(item["file_id"])
-                    for item in deleted
-                    if superseded is not None
-                    and isinstance(item.get("filename"), str)
-                    and item["filename"] not in {"", ".", ".."}
-                    and Path(item["filename"]).name == item["filename"]
-                    and not (superseded / item["filename"]).is_symlink()
-                    and (superseded / item["filename"]).is_file()
-                }
-                if known:
-                    print(f"  remove:  {len(known)} known superseded revision(s)")
-                    api.cleanup(kb_id, sorted(known))
-                if len(known) < len(deleted):
-                    print("  NOTE: other stale remote files kept; use --prune to remove explicitly.")
-
-    print(
-        "\nSync complete. Review Open WebUI Knowledge permissions before exposing any collection to other users."
-    )
+    for name, kb_id, members, changes, remove, remote in plans:
+        uploaded = {}
+        for row in changes:
+            doc = by_key[name, row["filename"]]
+            digest = _sha256(doc.path)
+            fid = api.upload(kb_id, doc)
+            if not fid or fid in records or fid in remote:
+                raise RuntimeError("missing or reused upload identity")
+            records[fid] = sync_record(doc, kb_id, digest, fingerprint, replaces=row.get("stale_file_id"))
+            save_ledger(root, args.url, records)
+            api.verify_file(fid, doc.path.name, digest)
+            uploaded[fid] = doc.path.name
+        current = inventory(api, kb_id)
+        if current != {**remote, **uploaded}:
+            raise RuntimeError("Knowledge membership changed during upload")
+        remote.update(uploaded)
+    if api.fingerprint() != fingerprint:
+        raise RuntimeError("index configuration changed during sync")
+    for name, kb_id, members, changes, remove, remote in plans:
+        if remove:
+            current = inventory(api, kb_id)
+            if current != remote:
+                raise RuntimeError("cleanup target changed")
+            for fid, fn in current.items():
+                if fid in records and fid not in remove:
+                    api.verify_file(fid, fn, records[fid]["normalized"])
+            for fid in remove:
+                if fid in records:
+                    api.verify_file(fid, remote[fid], records[fid]["normalized"])
+            api.cleanup(kb_id, sorted(remove))
+        final = validate_diff_result(api.diff(kb_id, members), members)
+        current = verify_lane(api, kb_id, members, records, fingerprint)
+        if (current != {k: v for k, v in remote.items() if k not in remove}
+                or final["added"] or final["modified"]
+                or len(current) != len(members) + len(final["deleted"])):
+            raise RuntimeError("sync readback failed, reconcile remote copies before retrying")
+        for fid in remove:
+            records.pop(fid, None)
+        active_names = {d.path.name for d in members}
+        for fid, fn in current.items():
+            if fn in active_names and fid in records and records[fid]["knowledge_id"] == kb_id:
+                records[fid]["verified"] = True
+        save_ledger(root, args.url, records)
+        if final["deleted"]:
+            print(f"  WARNING: {len(final['deleted'])} remote-only files retained and still searchable. "
+                  "Review superseded revisions in Knowledge. Use --prune only to remove all remote-only files.")
+    print("Sync readback complete. Check retained files, permissions and retrieval separately.")

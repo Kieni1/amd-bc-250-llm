@@ -72,6 +72,7 @@ class RagImportTests(unittest.TestCase):
             f'document_family: "{family}"\n'
             f'language: "{language}"\n'
             f'authority_role: "{role}"\n'
+            "review_required: false\n"
             f"{translation_line}"
             f'source_file: "{source_name}"\n'
             f'source_sha256: "{digest}"\n'
@@ -306,40 +307,70 @@ class RagImportTests(unittest.TestCase):
 
     def test_sync_transactions_preserve_replacement_before_cleanup_and_prune_boundary(self) -> None:
         class FakeApi:
-            def __init__(self, diff_result, *, fail_upload=False, fail_cleanup=False):
-                self.diff_result = diff_result
-                self.fail_upload = fail_upload
-                self.fail_cleanup = fail_cleanup
+            def __init__(self):
                 self.calls = []
+                self.remote = {}
+                self.fail_upload = self.fail_cleanup = self.ignore_cleanup = False
+                self.count = 0
 
             def knowledge(self, name, description):
-                self.calls.append(("knowledge", name))
-                return {"id": "kb"}
+                return {"id": name}
 
             def find_knowledge(self, name):
-                self.calls.append(("find", name))
-                return {"id": "kb"}
+                return None
+
+            def _request(self, method, url):
+                kb = url.split("/")[-2]
+                rows = self.diff(kb, [])["deleted"]
+                return {"total": len(rows), "items": [{"id": r["file_id"], "filename": r["filename"]} for r in rows]}
+            def fingerprint(self):
+                return "index1"
+
+            def verify_file(self, fid, name, digest):
+                if self.remote[fid] != (name, digest):
+                    raise RuntimeError("hash mismatch")
 
             def diff(self, knowledge_id, docs):
-                self.calls.append(("diff", knowledge_id, tuple(d.path.name for d in docs)))
-                return self.diff_result
+                local = {d.path.name: rag._sha256(d.path) for d in docs}
+                result = {"added": [], "modified": [], "deleted": [], "unmodified_count": 0}
+                # Upstream diff collapses names, while the paged listing retains both IDs.
+                latest = {name: fid for fid, (name, _) in self.remote.items()}
+                for fid, (name, digest) in self.remote.items():
+                    if local and latest[name] != fid:
+                        continue
+                    if name not in local:
+                        result["deleted"].append({"filename": name, "file_id": fid})
+                    elif digest != local[name]:
+                        result["modified"].append({"filename": name, "stale_file_id": fid})
+                    else:
+                        result["unmodified_count"] += 1
+                for name in local.keys() - {n for n, _ in self.remote.values()}:
+                    result["added"].append({"filename": name})
+                return result
 
             def upload(self, knowledge_id, doc):
-                self.calls.append(("upload", doc.path.name))
+                self.calls.append("upload")
                 if self.fail_upload:
                     raise RuntimeError("upload failed")
+                self.count += 1
+                fid = str(self.count)
+                self.remote[fid] = (doc.path.name, rag._sha256(doc.path))
+                return fid
 
             def cleanup(self, knowledge_id, file_ids):
                 self.calls.append(("cleanup", tuple(file_ids)))
                 if self.fail_cleanup:
                     raise RuntimeError("cleanup failed")
+                if not self.ignore_cleanup:
+                    for fid in file_ids:
+                        del self.remote[fid]
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             path = self.make_doc(root, "public", "de.md", "de-CH", "de-CH", "de.pdf")
             docs, warnings = rag.discover(root)
             self.assertEqual(warnings, [])
-            def run(fake, *, prune=False):
+            def run(fake, *, prune=False, adopt=False):
                 args = type(
                     "Args",
                     (),
@@ -348,6 +379,7 @@ class RagImportTests(unittest.TestCase):
                         "token_file": None,
                         "timeout": 5,
                         "prune": prune,
+                        "adopt_reindexed": adopt,
                         "allow_remote": False,
                         "allow_confidential_remote": False,
                     },
@@ -359,44 +391,199 @@ class RagImportTests(unittest.TestCase):
                 ):
                     rag.sync(root, docs, [], args)
 
-            added = FakeApi({"added": [{"filename": path.name}], "modified": [], "deleted": []})
-            run(added)
-            self.assertEqual([c[0] for c in added.calls if c[0] in {"upload", "cleanup"}], ["upload"])
-
-            modified = FakeApi({"added": [], "modified": [{"filename": path.name, "stale_file_id": "old"}], "deleted": []})
-            run(modified)
-            self.assertEqual([c[0] for c in modified.calls if c[0] in {"upload", "cleanup"}], ["upload", "cleanup"])
-            self.assertIn(("cleanup", ("old",)), modified.calls)
-
-            failed_upload = FakeApi({"added": [], "modified": [{"filename": path.name, "stale_file_id": "old"}], "deleted": []}, fail_upload=True)
+            api = FakeApi()
+            with (
+                patch.object(api, "verify_file", side_effect=RuntimeError("interrupted")),
+                self.assertRaisesRegex(RuntimeError, "interrupted"),
+            ):
+                run(api)
+            endpoint = "http://127.0.0.1:3000"
+            self.assertFalse(rag.ledger(root, endpoint)["1"]["verified"])
+            staged = path.read_text()
+            path.write_text(staged + "premature edit")
+            with self.assertRaisesRegex(RuntimeError, "restore the staged version"):
+                run(api)
+            self.assertEqual(api.calls, ["upload"])
+            path.write_text(staged)
+            run(api)
+            self.assertTrue(rag.ledger(root, endpoint)["1"]["verified"])
+            self.assertEqual(api.calls, ["upload"])
+            self.assertEqual((root / ".bc250_sync.json").stat().st_mode & 0o777, 0o600)
+            with (
+                patch.object(api, "fingerprint", return_value="index2"),
+                self.assertRaisesRegex(RuntimeError, "REINDEX REQUIRED"),
+            ):
+                run(api)
+            path.write_text(path.read_text() + "changed")
+            api.fail_upload = True
             with self.assertRaisesRegex(RuntimeError, "upload failed"):
-                run(failed_upload)
-            self.assertFalse(any(c[0] == "cleanup" for c in failed_upload.calls))
+                run(api)
+            self.assertEqual(api.calls, ["upload", "upload"])
+            api.fail_upload = False
+            run(api)
+            self.assertEqual(api.calls[-2:], ["upload", ("cleanup", ("1",))])
+            archive = path.parent.parent / "superseded"
+            archive.mkdir()
+            (archive / "gone.md").write_text("unrelated")
+            api.remote["gone"] = ("gone.md", "unknown")
+            run(api)
+            self.assertIn("gone", api.remote)
+            api.ignore_cleanup = True
+            with self.assertRaisesRegex(RuntimeError, "readback"):
+                run(api, prune=True)
+            api.ignore_cleanup = False
+            run(api, prune=True)
+            self.assertNotIn("gone", api.remote)
+            api.remote["unowned"] = api.remote.pop("2")
+            path.write_text(path.read_text() + "again")
+            with self.assertRaisesRegex(RuntimeError, "unmanaged replacement.*restore.*--adopt-reindexed"):
+                run(api)
+            api.remote["2"] = api.remote.pop("unowned")
+            api.fail_cleanup = True
+            with self.assertRaisesRegex(RuntimeError, "cleanup failed"):
+                run(api)
+            self.assertEqual(api.calls[-2:], ["upload", ("cleanup", ("2",))])
+            self.assertEqual(set(api.remote), {"2", "3"})
+            api.fail_cleanup = False
+            staged = path.read_text()
+            path.write_text(staged + "another edit")
+            with self.assertRaisesRegex(RuntimeError, "restore the staged version"):
+                run(api)
+            self.assertEqual(set(api.remote), {"2", "3"})
+            path.write_text(staged)
+            run(api)
+            self.assertEqual(set(api.remote), {"3"})
+            self.assertEqual(api.calls[-1], ("cleanup", ("2",)))
+            rag.save_ledger(root, endpoint, {})
+            with self.assertRaisesRegex(RuntimeError, "unmanaged.*--adopt-reindexed"):
+                run(api)
+            api.find_knowledge = lambda name: {"id": name}
+            args = type("Args", (), {"url": endpoint, "token_file": "unused", "timeout": 5})()
+            before = api.calls.copy()
+            with (
+                patch.object(rag, "OpenWebUI", return_value=api),
+                patch.object(rag, "read_protected_token_file", return_value="secret"),
+                self.assertRaisesRegex(RuntimeError, "unmanaged.*--adopt-reindexed"),
+            ):
+                lifecycle.knowledge_sync_summary(root, args)
+            self.assertEqual(before, api.calls)
+            self.assertEqual(rag.ledger(root, endpoint), {})
+            api.remote["duplicate"] = api.remote["3"]
+            with self.assertRaisesRegex(RuntimeError, "duplicate"):
+                run(api, adopt=True)
+            del api.remote["duplicate"]
+            saved = api.remote["3"]
+            api.remote["3"] = (path.name, "wrong")
+            with self.assertRaisesRegex(RuntimeError, "cannot adopt changed"):
+                run(api, adopt=True)
+            self.assertEqual(rag.ledger(root, endpoint), {})
+            api.remote["3"] = saved
+            previous_calls = list(api.calls)
+            run(api, adopt=True)
+            self.assertTrue(rag.ledger(root, endpoint)["3"]["reindex_confirmed"])
+            run(api)
+            self.assertEqual(api.calls, previous_calls)
 
-            stale = {"added": [], "modified": [], "deleted": [{"file_id": "gone"}]}
-            no_prune = FakeApi(stale)
-            run(no_prune, prune=False)
-            self.assertFalse(any(c[0] == "cleanup" for c in no_prune.calls))
+    def test_inventory_and_processing_readback(self):
+        api = rag.OpenWebUI("http://example.invalid", "token")
+        page = {"items": [{"id": "f", "filename": "doc.md"}], "total": 2}
+        with patch.object(api, "_request", side_effect=[page, page]), self.assertRaises(RuntimeError):
+            rag.inventory(api, "kb")
+        with patch.object(api, "_request", return_value={"items": [], "total": 1}), self.assertRaises(RuntimeError):
+            api.find_knowledge("kb")
+        row = {"id": "f", "filename": "doc.md", "meta": {"file_hash": "hash"}}
+        with patch.object(api, "_request", side_effect=[row, {"status": "pending"}]), self.assertRaises(RuntimeError):
+            api.verify_file("f", "doc.md", "hash")
+        with patch.object(api, "_request", return_value={"status": False}), self.assertRaises(RuntimeError):
+            api.cleanup("kb", ["f"])
+        manifest = {"added": [], "modified": [], "deleted": [], "unmodified_count": 1}
+        with self.assertRaisesRegex(RuntimeError, "manifest"):
+            rag.validate_diff_result(manifest, [])
 
-            prune = FakeApi(stale)
-            run(prune, prune=True)
-            self.assertIn(("cleanup", ("gone",)), prune.calls)
+    def test_pdf_page_boundaries_and_partial_scan(self):
+        def read(text):
+            replies = [subprocess.CompletedProcess([], 0, stdout=value) for value in ("Pages: 2", text)]
+            with patch.object(lifecycle.shutil, "which", return_value="tool"), patch.object(
+                    lifecycle.subprocess, "run", side_effect=replies):
+                return lifecycle.pdf_source_text(Path("source.pdf"))
+        first = "Policy for reimbursement " * 20
+        self.assertIn("[Page 2]", read(first + "\f" + first + "\f")[1])
+        for short in ("", "2", "Cover"):
+            pages, text = read(first + "\f" + short + "\f")
+            self.assertEqual(pages, 2)
+            self.assertEqual(lifecycle.sparse_pdf_pages(text), ["2"])
+            with tempfile.TemporaryDirectory() as tmp:
+                base = lifecycle.ensure_collection(Path(tmp), "public", "COLLECTION")
+                src = base / "inbox" / "german" / "policy.pdf"
+                src.write_bytes(b"fixture")
+                with patch.object(lifecycle, "source_text", return_value=(pages, text)), patch.object(
+                        lifecycle, "call_agent", return_value=text):
+                    draft, = lifecycle.prepare_one(base, src, "german", "http://localhost", "agent", 1000)
+                meta = rag.front_matter(draft)
+                self.assertEqual(meta["bc250_fidelity_status"], "review")
+                self.assertIn("before approval: 2", meta["bc250_fidelity_note"])
+        with self.assertRaisesRegex(lifecycle.DeferredPreparation, "pages.*2"):
+            read("Title\f2\f")
 
-            cleanup_failure = FakeApi({"added": [], "modified": [{"filename": path.name, "stale_file_id": "old"}], "deleted": []}, fail_cleanup=True)
-            with self.assertRaisesRegex(RuntimeError, "replacement upload succeeded"):
-                run(cleanup_failure)
-            events = [c[0] for c in cleanup_failure.calls if c[0] in {"upload", "cleanup"}]
-            self.assertEqual(events, ["upload", "cleanup"])
+    def test_normalization_distinguishes_layout_and_count_changes(self):
+        for before, after in [("CHF    1'200.00", "CHF 1'200.00"),
+                              ("Empfänger :   Anna    Meier", "Empfänger: Anna Meier"),
+                              ("INV-\n   2026-03", "INV-2026-03")]:
+            self.assertEqual(lifecycle.token_changes(before, after), [])
+        source = "Art. 17\nTitle\nArt. 17"
+        body = "Title\nArt. 17"
+        self.assertEqual(lifecycle.token_changes(source, body, distinct_only=True), [])
+        self.assertEqual(lifecycle.fidelity_assessment(source, body, False)[0], "review")
+        self.assertTrue(lifecycle.token_changes("Art. 17", "Art. 170", distinct_only=True))
+        self.assertIn("page sequence", lifecycle.token_changes("[Page 1]", "[Page 2]", distinct_only=True))
+
+    def test_restore_only_generated_ordinals_for_identical_bullets(self):
+        source = "• Beitrag CHF 150\n• Frist 12 Tage"
+        result = "1. Beitrag CHF 150\n2. Frist 12 Tage"
+        with patch.object(lifecycle, "call_agent", return_value=result):
+            draft = lifecycle.normalize_source_text("http://localhost", "agent", source, "de", False, 1000)
+        self.assertEqual(draft, "- Beitrag CHF 150\n- Frist 12 Tage\n")
+        self.assertEqual(lifecycle.fidelity_assessment(source, draft, False)[0], "pass")
+        for changed in (result.replace("150", "151"), result.replace("2.", "3."),
+                        "1. Frist 12 Tage\n2. Beitrag CHF 150"):
+            self.assertEqual(lifecycle.restore_bullet_lists(source, changed), changed)
+            self.assertTrue(lifecycle.token_changes(source, changed, distinct_only=True))
+        self.assertEqual(lifecycle.restore_bullet_lists("1. Artikel\n" + source, result), result)
+
+    def test_review_integrity_and_exact_values(self):
+        for before, after in [("10", "100"), ("CHF 125", "CHF 1250"), ("Art. 4", "Art. 40"),
+                              ("8%", "8"), ("10 10", "10"), ("CHF 5", "CHF 5 + 2")]:
+            self.assertEqual(lifecycle.fidelity_assessment(before, after, False)[0], "review")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.make_doc(Path(tmp), "public", "de.md", "de-CH", "de-CH", "de.pdf")
+            meta = rag.front_matter(path)
+            for approval in ("flase", "", None):
+                with self.assertRaises(ValueError):
+                    rag.validate_document_metadata(dict(meta, review_required=approval), active=True)
+            meta["bc250_review_sha256"] = rag.body_checksum("reviewed")
+            for body in ("", "edited"):
+                path.write_text(lifecycle.render_markdown(meta, body))
+                with self.assertRaises(ValueError):
+                    rag.validate_body(path, meta)
 
     def test_empty_local_lane_prune_converges_remote_lane(self) -> None:
         class FakeApi:
             def __init__(self):
                 self.cleanups = []
+                self.done = set()
             def find_knowledge(self, _name):
-                return {"id": "kb"}
+                return {"id": _name}
             def diff(self, _knowledge_id, _docs):
-                return {"added": [], "modified": [], "deleted": [{"file_id": "stale"}]}
+                return {"added": [], "modified": [], "unmodified_count": 0,
+                        "deleted": [] if _knowledge_id in self.done else [{"filename": "old.md", "file_id": "stale"}]}
+            def _request(self, method, url):
+                kb = url.split("/")[-2]
+                rows = self.diff(kb, [])["deleted"]
+                return {"total": len(rows), "items": [{"id": r["file_id"], "filename": r["filename"]} for r in rows]}
+            def fingerprint(self):
+                return "index"
             def cleanup(self, _knowledge_id, file_ids):
+                self.done.add(_knowledge_id)
                 self.cleanups.append(tuple(file_ids))
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -1140,6 +1327,7 @@ class RagImportTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
                 rag.validate_document_metadata(bad)
 
+        base["review_required"] = False
         translation = dict(base)
         translation.update(
             {
@@ -1156,6 +1344,9 @@ class RagImportTests(unittest.TestCase):
 
     def test_batch2_openwebui_sync_schema_validation_is_fail_closed(self) -> None:
         invalid = (
+            ({}, "must be an integer"),
+            ({"unmodified_count": True}, "must be an integer"),
+            ({"unmodified_count": 0}, "incomplete"),
             ({"added": {}}, "must be a list"),
             ({"added": [{}]}, "missing a valid filename"),
             ({"modified": [{"filename": "doc.md"}]}, "missing a valid stale_file_id"),
@@ -1501,6 +1692,7 @@ class RagImportTests(unittest.TestCase):
             pages, text = lifecycle.docx_source_text(docx)
             self.assertEqual(pages, 0)
             self.assertIn("# Policy", text)
+            self.assertIn("numPr", lifecycle.docx_review_features(docx))
             self.assertIn("- Keep provenance", text)
             self.assertIn("Amount | CHF 123", text)
 
@@ -1513,7 +1705,7 @@ class RagImportTests(unittest.TestCase):
                 raise lifecycle.AgentGenerationLimit("budget")
             marker = re.search(r"<!-- BC250-CHUNK \d+/\d+ SHA256=[0-9a-f]+ -->", prompt)
             self.assertIsNotNone(marker)
-            return f"{marker.group(0)}\n# Managed\n\nNormalized body {len(calls)}\n"
+            return f"{marker.group(0)}\n# Managed\n\nNormalized body {chr(65 + len(calls))}\n"
         with patch.object(lifecycle, "call_agent", side_effect=fake_call):
             result = lifecycle.normalize_source_text(
                 "http://127.0.0.1:11436", "agent", source, "de-CH", False, 1000
