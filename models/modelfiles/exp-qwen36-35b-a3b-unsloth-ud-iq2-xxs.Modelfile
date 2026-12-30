@@ -1,0 +1,13 @@
+# BC250 category: experiments
+# Ollama model: exp-qwen36-35b-a3b-unsloth-ud-iq2-xxs
+# Acquisition/capability metadata: models/model-catalog.json
+FROM __BC250_SOURCE__
+PARAMETER num_gpu 99
+PARAMETER num_keep 256
+PARAMETER num_ctx 8192
+PARAMETER num_predict 2048
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8
+PARAMETER top_k 20
+PARAMETER min_p 0.0
+PARAMETER repeat_penalty 1.0
