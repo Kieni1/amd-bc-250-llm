@@ -16,6 +16,64 @@ sys.path.insert(0, str(ROOT / "models"))
 import modelctl
 
 
+class LaneMemoryTests(unittest.TestCase):
+    def _environment(self, unit: str) -> dict[str, str]:
+        text = (ROOT / "config/systemd" / unit).read_text(encoding="utf-8")
+        pairs = [line.split('"')[1] for line in text.splitlines() if line.startswith("Environment=")]
+        return dict(pair.split("=", 1) for pair in pairs)
+
+    def test_ram_prompt_cache_is_bounded_on_the_shared_memory_board(self) -> None:
+        for unit in ("ollama.service", "ollama-agent.service"):
+            environment = self._environment(unit)
+            self.assertEqual(environment["LLAMA_ARG_CACHE_RAM"], "512")
+            self.assertEqual(environment["LLAMA_ARG_CTX_CHECKPOINTS"], "8")
+        for unit in ("ollama-task.service", "ollama-embedding.service"):
+            self.assertEqual(self._environment(unit)["LLAMA_ARG_CACHE_RAM"], "0")
+
+    def test_verify_reports_runner_overrides_without_exposing_other_settings(self) -> None:
+        verify = (ROOT / "cmd/monitoring/verify-server.sh").read_text()
+        block = verify[verify.index("verify_prompt_cache()"):verify.index("if grep -qE '(^| )OLLAMA_NO_CLOUD")]
+        script = """
+            info() { echo "info $1"; }
+            warn() { echo "warn $1"; }
+            systemctl() {
+                case "$2" in
+                    ollama.service) echo 'SECRET=private LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=8' ;;
+                    ollama-agent.service) echo 'LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=32' ;;
+                    ollama-task.service) echo 'LLAMA_ARG_CACHE_RAM=0' ;;
+                    *) return 1 ;;
+                esac
+            }
+        """
+        result = subprocess.check_output(["bash", "-eu", "-c", script + block], text=True)
+        self.assertEqual(result.count("warn "), 2)
+        self.assertIn("warn ollama-agent.service: LLAMA_ARG_CTX_CHECKPOINTS=32", result)
+        self.assertIn("warn ollama-embedding.service: LLAMA_ARG_CACHE_RAM=unset", result)
+        self.assertIn("info ollama-task.service: LLAMA_ARG_CACHE_RAM=0", result)
+        self.assertNotIn("private", result)
+
+    def test_mesa_check_is_advisory_and_compares_the_installed_version(self) -> None:
+        source = (ROOT / "cmd/monitoring/verify-server.sh").read_text()
+        block = source[source.index('  if mesa="$(rpm'):source.index("\nfi\nif lspci")]
+        script = """
+            info() { echo "info $1"; }
+            warn() { echo "warn $1"; }
+            rpm() {
+                # Real rpm rejects version ranges in --whatprovides.
+                [[ "$*" != *--whatprovides* && -n "$VERSION" ]] || return 1
+                echo "$VERSION-1.fc45.x86_64"
+            }
+        """
+        for version, expected in [("26.3.2", "RADV GPU hang"), ("26.3.3~rc1", "RADV GPU hang"),
+                                  ("26.3.3", "info Mesa:"), ("26.3.10", "info Mesa:"),
+                                  ("27.0.0", "info Mesa:"), ("", "package not found")]:
+            result = subprocess.check_output(["bash", "-eu", "-c", script + block], text=True,
+                                             env=os.environ | {"VERSION": version})
+            self.assertIn(expected, result)
+            if expected == "info Mesa:":
+                self.assertNotIn("warn", result)
+
+
 class AuthenticationTests(unittest.TestCase):
     def test_rejected_token_falls_back_without_persisting(self) -> None:
         with (
@@ -84,6 +142,7 @@ class OcrInstallTests(unittest.TestCase):
             patch.object(
                 modelctl, "command_path", side_effect=lambda name: f"/usr/bin/{name}"
             ) as command_path,
+            patch.object(modelctl, "registered_models", side_effect=[set(), {model["name"]}, {model["name"]}]),
             patch.object(modelctl, "run_as_ollama", return_value=completed) as run,
         ):
             self.assertEqual(modelctl.apply_models(defaults, [model], args), 0)

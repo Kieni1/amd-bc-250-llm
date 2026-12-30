@@ -29,6 +29,9 @@ Environment="OLLAMA_MAX_LOADED_MODELS=1"
 Environment="OLLAMA_NUM_PARALLEL=1"
 Environment="OLLAMA_KEEP_ALIVE=20m"
 Environment="OLLAMA_FLASH_ATTENTION=1"
+# Bound llama-server's saved prompts and per-slot checkpoints on shared RAM.
+Environment="LLAMA_ARG_CACHE_RAM=512"
+Environment="LLAMA_ARG_CTX_CHECKPOINTS=8"
 
 [Install]
 WantedBy=multi-user.target

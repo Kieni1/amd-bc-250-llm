@@ -114,7 +114,7 @@ class InstallerBaselineMatchesContract(unittest.TestCase):
             {"id": "d", "is_active": True},
             {"id": "e", "is_active": "true", "base_model_id": "string-true"},
         ]}
-        desired_doc = {"task": {"TASK_MODEL": "task-model:latest"},
+        desired_doc = {"task": {"SYSTEM_MODEL": "task-model:latest"},
                        "embedding": {"RAG_EMBEDDING_MODEL": "embed-model"}}
         with tempfile.TemporaryDirectory() as temporary:
             roles = Path(temporary) / "models.json"

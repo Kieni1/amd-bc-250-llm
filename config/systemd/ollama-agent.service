@@ -29,3 +29,6 @@ Environment="OLLAMA_KEEP_ALIVE=5m"
 Environment="OLLAMA_CONTEXT_LENGTH=32768"
 Environment="OLLAMA_FLASH_ATTENTION=1"
 Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+# The exclusive runner shares the same physical memory as the main lane.
+Environment="LLAMA_ARG_CACHE_RAM=512"
+Environment="LLAMA_ARG_CTX_CHECKPOINTS=8"

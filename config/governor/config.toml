@@ -1,5 +1,5 @@
 # BC-250 reviewed governor policy originally based on the v0.4.14 default config.
-# Retained unchanged with v0.4.15 WIP: no new voltage, frequency or CPU governor policy.
+# Retained unchanged for v0.4.15: no new voltage, frequency or CPU governor policy.
 # Microseconds.
 [timing.intervals]
 sample = 250
@@ -10,7 +10,7 @@ fix-metrics = true
 fix-freq = false
 method = "busy-flag" # "kernel" requires a separately patched compatible kernel
 flush-every = 10
-temp-read = "sysfs" # v0.4.14: prefer sysfs with upstream fallback on transient read failures
+temp-read = "sysfs" # since v0.4.14: prefer sysfs with upstream fallback on transient read failures
 
 [gpu]
 set-method = "smu" # "smu" or "kernel"
