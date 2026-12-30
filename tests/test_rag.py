@@ -95,13 +95,13 @@ class RagBaselineTests(unittest.TestCase):
 
         quadlet = (ROOT / "config/containers/open-webui.container").read_text(encoding="utf-8")
         for line in (
-            'Environment="RAG_EMBEDDING_QUERY_PREFIX=Query: "',
-            'Environment="RAG_EMBEDDING_CONTENT_PREFIX=Document: "',
+            'Environment="EMBEDDING_QUERY_PREFIX=Query: "',
+            'Environment="EMBEDDING_CONTENT_PREFIX=Document: "',
             "Environment=ENABLE_KNOWLEDGE_FILE_RETENTION=false",
-            "Environment=RAG_FILE_MAX_SIZE=128",
-            "Environment=RAG_FILE_MAX_COUNT=20",
-            "Environment=RAG_SYSTEM_CONTEXT=false",
-            "Environment=RAG_EMBEDDING_BUFFER_SIZE=1000",
+            "Environment=FILE_MAX_SIZE=128",
+            "Environment=FILE_MAX_COUNT=5",
+            "Environment=RETRIEVAL_SYSTEM_CONTEXT=false",
+            "Environment=EMBEDDING_BUFFER_SIZE=1000",
         ):
             self.assertIn(line, quadlet)
         for persisted in ("RAG_EMBEDDING_MODEL=", "CHUNK_SIZE=", "RAG_TOP_K="):

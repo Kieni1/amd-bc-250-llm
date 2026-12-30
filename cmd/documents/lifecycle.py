@@ -17,6 +17,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -167,7 +168,20 @@ def pdf_source_text(pdf: Path) -> tuple[int, str]:
     )
     if result.returncode != 0:
         die(f"pdftotext failed for {pdf.name}: {result.stderr.strip() or 'unknown error'}")
-    return pages, result.stdout.replace("\x0c", "\n\n")
+    parts = result.stdout.split("\f")
+    if parts and not parts[-1].strip() and len(parts) > 1:
+        parts.pop()
+    if pages and len(parts) != pages:
+        raise DeferredPreparation("PDF page mismatch", "inspect missing pages before normalization")
+    sparse = [str(i) for i, part in enumerate(parts, 1) if len("".join(part.split())) < 25]
+    if not parts or len(sparse) * 2 > len(parts):
+        raise DeferredPreparation("OCR required", "inspect blank or sparse PDF pages and selectively OCR as needed: " + ", ".join(sparse))
+    return len(parts), "\n\n".join(f"[Page {i}]\n{part.strip()}" for i, part in enumerate(parts, 1))
+
+
+def sparse_pdf_pages(text: str) -> list[str]:
+    parts = re.split(r"(?m)^\[Page (\d+)\]$", text)
+    return [n for n, body in zip(parts[1::2], parts[2::2]) if len("".join(body.split())) < 25]
 
 
 def _docx_text_from_paragraph(paragraph: ET.Element) -> str:
@@ -231,6 +245,17 @@ def docx_source_text(docx: Path) -> tuple[int, str]:
                 if any(cells):
                     blocks.append(" | ".join(cells))
     return 0, "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def docx_review_features(path: Path) -> list[str]:
+    with zipfile.ZipFile(path) as archive:
+        features = {Path(n).stem for n in archive.namelist()
+                    if re.match(r"word/(header|footer|footnotes|endnotes|comments)", n)}
+        for node in ET.fromstring(archive.read("word/document.xml")).iter():
+            tag = node.tag.rsplit("}", 1)[-1]
+            if tag in {"gridSpan", "vMerge", "txbxContent", "ins", "del", "drawing", "object", "altChunk", "numPr"}:
+                features.add(tag)
+    return sorted(features)
 
 
 def source_text(source: Path) -> tuple[int, str]:
@@ -354,6 +379,7 @@ Rules:
 - Repair only obvious extraction artifacts. Do not silently correct source grammar or legal wording.
 - Keep tables readable in Markdown when practical.
 - If extraction is ambiguous, retain the text rather than guessing.
+- Preserve each [Page N] marker exactly, in order. Keep table headings with their rows, values and units.
 - Do not add commentary, a summary, evaluation questions or processing notes.
 - {bilingual_rule}
 
@@ -444,6 +470,30 @@ def split_source_chunks(text: str, max_chars: int) -> list[str]:
     return chunks
 
 
+def restore_bullet_lists(source: str, body: str) -> str:
+    """Undo generated ordinals only for a matching, unchanged source list."""
+    numbered = r"(?m)^[ \t]*[0-9]+[.)][ \t]+"
+    if re.search(numbered, source) or not re.search(numbered, body):
+        return body
+    # Keep a one-to-one inventory so a repeated or reordered list cannot
+    # consume the same source evidence twice. Leave nested lists for review.
+    bullets = re.compile(r"(?m)(?:^[-*+•][ \t]+\S[^\n]*(?:\n|$)){2,}")
+    lists = Counter(
+        tuple(line[1:].strip() for line in match.group().splitlines())
+        for match in bullets.finditer(source)
+    )
+
+    def restore(match: re.Match[str]) -> str:
+        lines = match.group().splitlines()
+        items = tuple(re.sub(r"^[0-9]+[.)][ \t]+", "", line).strip() for line in lines)
+        if not lists[items] or any(not line.startswith((f"{i}.", f"{i})")) for i, line in enumerate(lines, 1)):
+            return match.group()
+        lists[items] -= 1
+        return re.sub(r"(?m)^[0-9]+[.)][ \t]+", "- ", match.group())
+
+    return re.sub(r"(?m)(?:^[0-9]+[.)][ \t]+\S[^\n]*(?:\n|$)){2,}", restore, body)
+
+
 def normalize_source_text(
     url: str, model: str, text: str, language: str, bilingual: bool, max_chars: int
 ) -> str:
@@ -468,6 +518,8 @@ def normalize_source_text(
                     "normalization incomplete",
                     f"chunk {index}/{len(chunks)} exhausted the local Agent generation budget twice; source remains in inbox",
                 ) from exc
+        if not bilingual:
+            normalized = restore_bullet_lists(chunk, normalized)
         if len(chunks) > 1:
             identity = chunk_identity(chunk, index, len(chunks))
             lines = normalized.splitlines()
@@ -489,13 +541,14 @@ def normalize_source_text(
             output_fingerprints.add(fingerprint)
 
             if not bilingual:
-                expected = critical_tokens(chunk)
-                missing = sorted(token for token in expected if token not in normalized)
+                # Multiplicity alone can change when a decorative header is removed.
+                # Whole-document fidelity still flags these differences for review.
+                missing = token_changes(chunk, normalized, distinct_only=True)
                 if missing:
                     preview = ", ".join(missing[:5])
                     raise DeferredPreparation(
                         "normalization fidelity incomplete",
-                        f"chunk {index}/{len(chunks)} omitted {len(missing)} critical source token(s) "
+                        f"chunk {index}/{len(chunks)} changed {len(missing)} critical source token(s) "
                         f"({preview}); source remains in inbox",
                     )
         if index > 1:
@@ -514,18 +567,40 @@ def title_from_body(body: str, fallback: str) -> str:
     return match.group(1).strip() if match else fallback
 
 
-def critical_tokens(text: str) -> set[str]:
+def comparison_text(text: str) -> str:
+    # Preserve line and cell boundaries, and join identifiers wrapped at a hyphen.
+    text = re.sub(r"(?<=\w)-[ \t]*\r?\n[ \t]*(?=\w)", "-", text)
+    text = re.sub(r"(?<=\w)\u00ad\s*(?=\w)", "", text)
+    text = re.sub(r"[^\S\r\n]+", " ", text)
+    return re.sub(r" *: *", ": ", text)
+
+
+def critical_tokens(text: str) -> Counter:
+    text = comparison_text(text)
+    amount = r"\d+(?:[.'’ ]\d{3})*(?:[.,]\d+)?"
     patterns = (
-        (r"\b\d{1,4}(?:[.'’ ]\d{3})*(?:[.,]\d+)?\s*%?\b", re.IGNORECASE),
-        (r"\b(?:CHF|EUR|USD)\s*\d[\d'’., ]*\b", re.IGNORECASE),
-        (r"\b(?:Art\.|Artikel|article|al\.|Abs\.)\s*\d+[A-Za-z.-]*\b", re.IGNORECASE),
-        (r"\b[A-Z]{2}\d{2}[A-Z0-9 ]{10,30}\b", 0),
-        (r"\b(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+\b", 0),
+        rf"(?<!\w){amount}(?:[ \t]*%)?(?!\w)",
+        rf"(?i)\b(?:CHF|EUR|USD|Fr\.)[ \t]*{amount}(?!\w)",
+        rf"(?i)\b{amount}[ \t]*(?:CHF|EUR|USD)\b",
+        r"(?i)(?:\b(?:Art\.|Artikel|article|al\.|Abs\.)|§)[ \t]*\d+[A-Za-z]*\b",
+        r"\b\d{1,4}[-./]\d{1,2}[-./]\d{1,4}\b",
+        r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]){10,30}\b",
+        r"\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\b",
+        r"(?im)\b(?:Empfänger|Begünstigte[rn]?|Destinataire|Bénéficiaire|Recipient|Payee)\s*:[ \t]*[^\n|]+",
+        r"\[Page \d+\]",
     )
-    found: set[str] = set()
-    for pattern, flags in patterns:
-        found.update(match.group(0).strip() for match in re.finditer(pattern, text, flags=flags))
-    return found
+    return Counter(m.group().strip() for pattern in patterns for m in re.finditer(pattern, text))
+
+
+def token_changes(source: str, body: str, *, distinct_only: bool = False) -> list[str]:
+    before, after = critical_tokens(source), critical_tokens(body)
+    if distinct_only:
+        changes = list(before.keys() ^ after.keys())
+    else:
+        changes = list(((before - after) + (after - before)).elements())
+    if re.findall(r"\[Page \d+\]", source) != re.findall(r"\[Page \d+\]", body):
+        changes.append("page sequence")
+    return sorted(changes)
 
 
 def fidelity_note(source: str, body: str, bilingual: bool) -> str:
@@ -539,8 +614,8 @@ def fidelity_assessment(source: str, body: str, bilingual: bool) -> tuple[str, s
             "bilingual source: automated whole-source token coverage not scored; visual/manual review required",
         )
     expected = critical_tokens(source)
-    missing = sorted(token for token in expected if token not in body)
-    if not expected:
+    missing = token_changes(source, body)
+    if not expected and not missing:
         return (
             "not-scored",
             "no critical numeric/legal tokens detected for automated coverage check",
@@ -550,7 +625,7 @@ def fidelity_assessment(source: str, body: str, bilingual: bool) -> tuple[str, s
     preview = ", ".join(missing[:5])
     return (
         "review",
-        f"critical-token coverage REVIEW ({len(expected)-len(missing)}/{len(expected)}); missing examples: {preview}",
+        f"critical-token coverage REVIEW ({len(missing)} changes); examples: {preview}",
     )
 
 
@@ -654,7 +729,9 @@ def prepare_one(base: Path, source: Path, lane: str, url: str, model: str, max_c
     print(f"  lane:       {lane}")
     print(f"  pages:      {pages or ('n/a' if source.suffix.lower() == '.docx' else 'unknown')}")
     print(f"  characters: {len(text):,}")
-    if len(compact) < 300:
+    pdf = source.suffix.lower() == ".pdf"
+    sparse = sparse_pdf_pages(text) if pdf else []
+    if not compact or (not pdf and len(compact) < 300):
         kind = "OCR required" if source.suffix.lower() == ".pdf" else "insufficient text"
         advice = (
             "little/no selectable text detected; leave in inbox and use the local OCR workflow before managed preparation"
@@ -687,6 +764,7 @@ def prepare_one(base: Path, source: Path, lane: str, url: str, model: str, max_c
     for language, _role, _body in outputs:
         unique_working_path(base / "working", provisional_family(source), language, digest)
 
+    features = docx_review_features(source) if source.suffix.lower() == ".docx" else []
     stored = store_source(base, source, digest)
     drafts: list[Path] = []
     german_revision_id = ""
@@ -694,6 +772,12 @@ def prepare_one(base: Path, source: Path, lane: str, url: str, model: str, max_c
         fidelity_status, fidelity_note_text = fidelity_assessment(
             text, body, lane == "bilingual"
         )
+        if sparse:
+            fidelity_status = "review"
+            fidelity_note_text += ". Inspect blank or sparse PDF pages against original before approval: " + ", ".join(sparse)
+        if features:
+            fidelity_status = "review"
+            fidelity_note_text += ". Compare original DOCX for omitted or flattened content: " + ", ".join(features)
         if language == "de-CH":
             draft, created = write_draft(
                 base,
@@ -910,7 +994,7 @@ def cmd_review(args: argparse.Namespace) -> None:
     review_docs: list[Path] = []
     for path in docs:
         meta = importer.front_matter(path)
-        if args.all or bool_value(meta.get("review_required", True)):
+        if args.all or str(meta.get("review_required")).lower() != "false":
             review_docs.append(path)
     if not review_docs:
         print("No working Markdown drafts require review.")
@@ -1076,6 +1160,12 @@ def cmd_review(args: argparse.Namespace) -> None:
                 meta["bc250_fidelity_acknowledged"] = "true"
         elif fidelity_status != "review":
             meta.pop("bc250_fidelity_acknowledged", None)
+        if ready and not body.strip():
+            print("  Empty Markdown cannot be approved.")
+            ready = False
+        meta.pop("bc250_review_sha256", None)
+        if ready:
+            meta["bc250_review_sha256"] = importer.body_checksum(body)
         meta["review_required"] = not ready
         identity = effective or (slug(edition, "edition") if edition else "review")
         target = working / f"{safe_family}_{language}_{identity}.md"
@@ -1120,6 +1210,9 @@ def validate_entries(
     for path, state in entries:
         try:
             meta, body = split_markdown(path)
+            if str(meta.get("review_required")).lower() not in ("true", "false"):
+                die("review_required must be true or false")
+            importer.validate_body(path, meta)
             if REASONING_MARKER_RE.search(body):
                 die("document body contains native reasoning markers (<think>/thinking delimiters)")
             lane, language = importer.validate_document_metadata(
@@ -1319,6 +1412,7 @@ def cmd_activate(args: argparse.Namespace) -> None:
             if args.files:
                 die(f"{path.name}: review_required=true; run bc250 document review first")
             continue
+        importer.validate_body(path, meta)
         _lane, language = importer.validate_document_metadata(meta, active=True)
         family = str(meta.get("document_family", ""))
         key = (family, language)
@@ -1529,6 +1623,7 @@ def knowledge_sync_summary(root: Path, args: argparse.Namespace) -> dict[str, in
         if not token:
             die("Knowledge sync inspection requires --token-file or OPEN_WEBUI_API_KEY")
     api = importer.OpenWebUI(args.url, token, args.timeout)
+    records = importer.ledger(root, args.url)
     grouped = importer.groups(docs)
     expected = importer.expected_knowledge(root)
     totals = {"added": 0, "modified": 0, "deleted": 0, "unchanged": 0, "missing": 0}
@@ -1542,14 +1637,25 @@ def knowledge_sync_summary(root: Path, args: argparse.Namespace) -> dict[str, in
         kb_id = kb.get("id") if isinstance(kb, dict) else None
         if not isinstance(kb_id, str) or not kb_id.strip():
             raise RuntimeError(f"Open WebUI knowledge response for {name!r} is missing a valid id")
-        diff = importer.validate_diff_result(api.diff(kb_id, members))
+        diff = importer.validate_diff_result(api.diff(kb_id, members), members)
+        remote = importer.inventory(api, kb_id)
+        if (len(set(remote.values())) != len(remote) or
+                len(remote) != diff["unmodified_count"] + len(diff["modified"]) + len(diff["deleted"])):
+            raise RuntimeError(f"ambiguous or incomplete remote inventory for {name}")
+        changed = {item["filename"] for item in diff["added"] + diff["modified"]}
+        unchanged = [doc for doc in members if doc.path.name not in changed]
+        if unchanged:
+            importer.verify_lane(api, kb_id, unchanged, records, api.fingerprint(), remote)
+            if any(not records[fid].get("verified") for fid, fn in remote.items()
+                   if fn in {doc.path.name for doc in unchanged}):
+                raise RuntimeError("unfinished sync: reconcile staged files and rerun ingest")
         totals["added"] += len(diff.get("added", []))
         totals["modified"] += len(diff.get("modified", []))
         totals["deleted"] += len(diff.get("deleted", []))
         totals["unchanged"] += int(diff.get("unmodified_count", 0) or 0)
     totals["warnings"] = len(warnings)
     pending = totals["added"] + totals["modified"] + totals["deleted"] + totals["missing"]
-    totals["state"] = "CURRENT" if pending == 0 else "CHANGES PENDING"
+    totals["state"] = "MANIFEST MATCH (retrieval unverified)" if pending == 0 else "CHANGES PENDING"
     return totals
 
 def cmd_status(args: argparse.Namespace) -> None:
@@ -1601,7 +1707,7 @@ def cmd_status(args: argparse.Namespace) -> None:
                 except (OSError, ValueError):
                     awaiting_review += 1
                     continue
-                if bool_value(meta.get("review_required", True)):
+                if str(meta.get("review_required")).lower() != "false":
                     awaiting_review += 1
                 else:
                     ready += 1
@@ -1769,7 +1875,10 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also permit confidential-scope documents on an explicitly enabled remote endpoint",
     )
-    ingest.add_argument("--prune", action="store_true", help="remove stale remote managed-document files after successful replacement/sync")
+    recovery = ingest.add_mutually_exclusive_group()
+    recovery.add_argument("--adopt-reindexed", action="store_true",
+                          help="confirm prior reindex under current settings and record exact matches locally only")
+    recovery.add_argument("--prune", action="store_true", help="remove stale remote managed-document files after successful replacement/sync")
     ingest.add_argument("--timeout", type=int, default=600, help="per-request Open WebUI timeout in seconds (default: 600)")
 
     return p
