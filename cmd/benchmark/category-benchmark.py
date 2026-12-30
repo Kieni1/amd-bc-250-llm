@@ -46,6 +46,7 @@ from benchmark_common import (
     result_record,
     semantic_identifier_equivalent,
     semantic_time_values,
+    translation_completion_state,
     translation_direction_wrappers,
     translation_modality_mismatch,
     translation_numeric_values,
@@ -421,7 +422,7 @@ def benchmark_embeddings(args: argparse.Namespace) -> int:
 # from qualifying against one prompt contract and then regressing on the live route.
 TASK_NUM_PREDICT = {
     # The package-pinned Open WebUI falls back to max_tokens=1000 for title generation
-    # when TASK_MODEL_PARAMS is empty. The other packaged task paths inherit
+    # when SYSTEM_MODEL_PARAMS is empty. The other packaged task paths inherit
     # the model's 128-token generation limit.
     "title": 1000,
     "tags": 128,
@@ -1961,6 +1962,10 @@ def _strict_json_problems(text: str, case: dict[str, Any]) -> list[str]:
     return [f"missing JSON key: {key}" for key in missing]
 
 
+# Markdown that does not belong in paste-ready correspondence: headings and bold/strong.
+PLAIN_TEXT_MARKDOWN = re.compile(r"(?m)^\s{0,3}#{1,6}\s|\*\*[^*\n]+\*\*|__[^_\n]+__")
+
+
 def _acceptance_ok(text: str, case: dict[str, Any]) -> tuple[bool, list[str]]:
     missing = [
         str(term)
@@ -2004,6 +2009,8 @@ def _acceptance_ok(text: str, case: dict[str, Any]) -> tuple[bool, list[str]]:
     problems = [f"missing {term}" for term in missing]
     problems.extend(f"forbidden {term}" for term in present_forbidden)
     problems.extend(_strict_json_problems(text, case))
+    if case.get("plain_text") and PLAIN_TEXT_MARKDOWN.search(text):
+        problems.append("markdown in plain-text output")
     return not problems, problems
 
 
@@ -2209,8 +2216,20 @@ def translation_prompt(case: dict[str, Any]) -> str:
 
 def translation_messages(case: dict[str, Any], model: str) -> list[dict[str, str]]:
     names = {"de": "German", "fr": "French", "en": "English"}
-    target = names.get(case["target_language"], case["target_language"])
     profile = translation_prompt_profile(model)
+    if profile == "hy-mt3-explicit-direction-v1":
+        direction = (case.get("source_language"), case.get("target_language"))
+        if direction not in (("de", "fr"), ("fr", "de")):
+            raise BenchmarkError("Hy-MT3 requires an explicit DE↔FR translation direction")
+        target = names[case["target_language"]]
+        return [{
+            "role": "user",
+            "content": (
+                f"Translate the following text into {target}. Note that you should only "
+                f"output the translated result without any additional explanation:\n{case['input']}"
+            ),
+        }]
+    target = names.get(case["target_language"], case["target_language"])
     if profile == "hunyuan-mt-upstream":
         return [{
             "role": "user",
@@ -2220,7 +2239,6 @@ def translation_messages(case: dict[str, Any], model: str) -> list[dict[str, str
             ),
         }]
     if profile == "index-translate-explicit-direction-v1":
-        target = names.get(case["target_language"], case["target_language"])
         return [{
             "role": "user",
             "content": (
@@ -2240,6 +2258,8 @@ def translation_messages(case: dict[str, Any], model: str) -> list[dict[str, str
             {"role": "system", "content": TRANSLATE_GEMMA_EXPLICIT_DIRECTION_V1},
             {"role": "user", "content": wrapper + case["input"]},
         ]
+    if profile != "generic-explicit":
+        raise BenchmarkError(f"Unsupported translation profile: {profile}")
     return [{"role": "user", "content": translation_prompt(case)}]
 
 
@@ -2369,6 +2389,7 @@ def benchmark_translation(args: argparse.Namespace) -> int:
         "semantic_detail",
         "language_hint",
         "language_ok",
+        "num_predict",
         "think_policy",
         "answer_chars",
         "thinking_chars",
@@ -2403,7 +2424,9 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                         },
                     }
                     effective_think_policy = think_policy
-                    if think_policy == "auto" and translation_prompt_profile(model) == "index-translate-explicit-direction-v1":
+                    if think_policy == "auto" and translation_prompt_profile(model) in {
+                        "index-translate-explicit-direction-v1", "hy-mt3-explicit-direction-v1",
+                    }:
                         effective_think_policy = "false"
                     if effective_think_policy != "auto":
                         payload["think"] = effective_think_policy == "true"
@@ -2442,7 +2465,8 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                         and preserved_ok
                     )
                     done_reason = str(response.get("done_reason") or "")
-                    if done_reason == "length":
+                    completion = translation_completion_state(done_reason)
+                    if completion != "complete":
                         ok = False
                     passed += int(ok)
 
@@ -2460,11 +2484,14 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                     diagnostics: list[str] = []
                     if semantic_detail is not None:
                         diagnostics.append(semantic_detail)
-                    if done_reason == "length":
+                    if completion == "truncated":
                         diagnostics.append("output-budget")
                         failures.append("truncated-output")
                         if not content.strip() and thinking.strip():
                             diagnostics.append("thinking-budget")
+                    elif completion == "unverified":
+                        diagnostics.append(f"completion-unverified:{done_reason or 'missing'}")
+                        failures.append("unverified-completion")
                     if effective_think_policy == "false" and thinking.strip():
                         diagnostics.append("thinking-present-despite-false")
                     outcome = "pass" if ok else "quality-fail"
@@ -2483,6 +2510,7 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                         "semantic_detail": semantic_detail or "",
                         "language_hint": language_hint,
                         "language_ok": int(language_ok),
+                        "num_predict": payload["options"]["num_predict"],
                         "think_policy": effective_think_policy,
                         "answer_chars": len(content),
                         "thinking_chars": len(thinking),
@@ -2529,7 +2557,8 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                                 "thinking_chars": len(thinking),
                             },
                             timestamp=iso_now(),
-                            think_policy=think_policy,
+                            think_policy=effective_think_policy,
+                            num_predict=payload["options"]["num_predict"],
                             done_reason=done_reason,
                             source_language=case["source_language"],
                             target_language=case["target_language"],
@@ -2542,7 +2571,7 @@ def benchmark_translation(args: argparse.Namespace) -> int:
                     print(
                         f"  {case['id']}: pass={ok} lang={language_hint} "
                         f"semantic={semantic_ok} preserve={preserved_ok} "
-                        f"think={think_policy} wall={wall:.2f}s"
+                        f"think={effective_think_policy} wall={wall:.2f}s"
                     )
             finally:
                 try:
@@ -2655,6 +2684,134 @@ def usecase_request_controls(case: dict[str, Any], model: str) -> dict[str, Any]
         "budget_is_production_contract": production_budget,
     }
 
+USECASE_JSON_MODES = ("off", "json", "schema")
+PROMPT_CANDIDATES_SCHEMA = "bc250.prompt-candidates.v1"
+
+
+def render_prompt_variables(value: Any, today: str) -> Any:
+    """Render Open WebUI's {{CURRENT_DATE}} (YYYY-MM-DD) in prompts and case expectations."""
+    if isinstance(value, str):
+        return value.replace("{{CURRENT_DATE}}", today)
+    if isinstance(value, list):
+        return [render_prompt_variables(item, today) for item in value]
+    if isinstance(value, dict):
+        return {key: render_prompt_variables(item, today) for key, item in value.items()}
+    return value
+
+
+def load_prompt_candidates(path: str | None, today: str) -> dict[str, tuple[str, str]]:
+    """Map model id -> (candidate id, rendered system prompt). DEC-058 A/B only."""
+    if not path:
+        return {}
+    document = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(document, dict) or document.get("schema") != PROMPT_CANDIDATES_SCHEMA:
+        raise BenchmarkError(f"{path}: schema must be {PROMPT_CANDIDATES_SCHEMA}")
+    mapping: dict[str, tuple[str, str]] = {}
+    for candidate in document.get("candidates", []):
+        model = str(candidate.get("model_id") or "").removesuffix(":latest")
+        prompt = candidate.get("system_prompt")
+        if not model or not isinstance(prompt, str) or not prompt.strip():
+            raise BenchmarkError(f"{path}: candidate {candidate.get('id')!r} needs model_id and system_prompt")
+        if model in mapping:
+            raise BenchmarkError(f"{path}: more than one candidate for {model}")
+        mapping[model] = (str(candidate["id"]), render_prompt_variables(prompt, today))
+    if not mapping:
+        raise BenchmarkError(f"{path}: no candidates")
+    return mapping
+
+
+def usecase_json_format(case: dict[str, Any], mode: str) -> tuple[Any, str]:
+    """Return the Ollama ``format`` value and its source for one use-case case.
+
+    F-010 research arm only. ``off`` and non-strict cases never send ``format``,
+    so the default request stays identical to the production contract.
+    """
+    if mode not in USECASE_JSON_MODES:
+        raise BenchmarkError(f"unknown --json-mode: {mode}")
+    if mode == "off" or not case.get("strict_json"):
+        return None, "off"
+    if mode == "json":
+        return "json", "json"
+    schema = case.get("json_schema")
+    if isinstance(schema, dict) and schema:
+        return schema, "case-schema"
+    keys = [str(key) for key in case.get("required_json_keys", [])]
+    if keys:
+        return {"type": "object", "required": keys, "properties": {key: {} for key in keys}}, "derived-required-keys"
+    raise BenchmarkError(
+        f"{case.get('id', '?')}: --json-mode schema needs json_schema or required_json_keys"
+    )
+
+
+def _json_field_equal(observed: Any, expected: Any) -> bool:
+    """Compare one JSON field by value, not by punctuation-stripped text."""
+    if isinstance(expected, bool) or expected is None or isinstance(observed, (bool, type(None))):
+        return observed == expected
+    if isinstance(expected, (int, float)):
+        wanted = numeric_values(str(expected))
+        return len(wanted) == 1 and numeric_values(str(observed)) == wanted
+    if isinstance(expected, str) and isinstance(observed, (int, float, str)):
+        text = str(observed)
+        if " ".join(text.split()).casefold() == " ".join(expected.split()).casefold():
+            return True
+        if not re.search(r"[^\W\d_]", expected):
+            # Only a single bare number compares by value; dates and other
+            # multi-number strings must match exactly (sets ignore order).
+            wanted = numeric_values(expected)
+            return len(wanted) == 1 and numeric_values(text) == wanted
+        return _semantic_currency_equivalent(text, expected)
+    return json.dumps(observed, sort_keys=True, ensure_ascii=False) == json.dumps(
+        expected, sort_keys=True, ensure_ascii=False
+    )
+
+
+def json_field_scores(content: str, case: dict[str, Any]) -> tuple[int, int, list[str]]:
+    """Score declared ``expected_json_fields`` against the response object.
+
+    Parsing is lenient (fences/preamble tolerated) so content correctness is
+    measured separately from raw-syntax compliance, which strict_json checks.
+    """
+    expected = case.get("expected_json_fields")
+    if not isinstance(expected, dict) or not expected:
+        return 0, 0, []
+    try:
+        parsed = json.loads(content)
+    except ValueError:
+        parsed = parse_json_object(content)
+    if not isinstance(parsed, dict):
+        parsed = {}
+    mismatches = [
+        str(key) for key, value in expected.items()
+        if key not in parsed or not _json_field_equal(parsed[key], value)
+    ]
+    return len(expected), len(expected) - len(mismatches), mismatches
+
+
+def usecase_acceptance(content: str, case: dict[str, Any], done_reason: str) -> tuple[bool, list[str], tuple[int, int]]:
+    """Single use-case scoring authority shared by live runs and offline rescoring."""
+    ok, problems = _acceptance_ok(content, case)
+    fields_total, fields_matched, field_mismatches = json_field_scores(content, case)
+    if field_mismatches:
+        ok = False
+        problems.extend(f"json field mismatch: {key}" for key in field_mismatches)
+    if done_reason == "length":
+        ok = False
+        problems.append("incomplete output: done_reason=length")
+    return ok, problems, (fields_total, fields_matched)
+
+
+def usecase_outcome(content: str, thinking: str, done_reason: str, ok: bool) -> str:
+    """Classify like ``_usecase_result_record``: pass, incomplete or quality-fail."""
+    exhaustion, _detail = _reasoning_exhaustion(content, thinking, done_reason)
+    reasoning_budget_exhausted = (
+        done_reason == "length" and not content.strip() and bool(thinking.strip())
+        and exhaustion != "repetition"
+    )
+    if reasoning_budget_exhausted:
+        return "incomplete"
+    return "pass" if ok else "quality-fail"
+
+
 def _usecase_result_record(
     *,
     case: dict[str, Any],
@@ -2667,6 +2824,9 @@ def _usecase_result_record(
     telemetry: dict[str, Any],
     wall: float,
     done_reason: str,
+    json_mode: str = "off",
+    json_fields: tuple[int, int] = (0, 0),
+    system_prompt: tuple[str, str] = ("modelfile", ""),
 ) -> dict[str, Any]:
     controls = usecase_request_controls(case, model)
     exhaustion, repetition_detail = _reasoning_exhaustion(content, thinking, done_reason)
@@ -2713,13 +2873,31 @@ def _usecase_result_record(
         outcome=outcome,
         failure_kinds=failures,
         diagnostics=diagnostics,
-        checks={"acceptance": ok},
-        metrics={"wall_s": wall, "answer_chars": len(content), "reasoning_chars": len(thinking)},
+        checks={
+            "acceptance": ok,
+            **({"raw_json": not _strict_json_problems(content, case)} if case.get("strict_json") else {}),
+        },
+        metrics={
+            "wall_s": wall,
+            "answer_chars": len(content),
+            "reasoning_chars": len(thinking),
+            **(
+                {"json_fenced": int(content.lstrip().startswith("```"))}
+                if case.get("strict_json") else {}
+            ),
+            **(
+                {"json_fields_total": json_fields[0], "json_fields_matched": json_fields[1]}
+                if json_fields[0] else {}
+            ),
+        },
         effective_controls={
             "think": controls["think"],
             "num_predict": controls["num_predict"],
             "context": controls["context"],
             "keep_alive": controls["keep_alive"],
+            "json_mode": json_mode,
+            "system_prompt": system_prompt[0],
+            **({"system_prompt_sha256": system_prompt[1]} if system_prompt[1] else {}),
         },
         timestamp=row["timestamp"],
         passed=bool(ok),
@@ -2761,6 +2939,13 @@ def benchmark_usecase(args: argparse.Namespace) -> int:
             "acceptance models are not registered: " + ", ".join(missing_models)
         )
 
+    json_mode = getattr(args, "json_mode", "off") or "off"
+    today = time.strftime("%Y-%m-%d")
+    cases = [render_prompt_variables(case, today) for case in cases]
+    system_prompts = load_prompt_candidates(getattr(args, "system_prompts", None), today)
+    # Resolve every format before any inference so a bad fixture fails closed.
+    json_formats = {case["id"]: usecase_json_format(case, json_mode) for case in cases}
+
     models = list(dict.fromkeys(case["model"] for case in cases))
     paths = prepare_result_dir("usecase", args.output_dir)
     csv_path, jsonl_path, meta_path = paths.csv_export, paths.results_jsonl, paths.meta_json
@@ -2791,15 +2976,21 @@ def benchmark_usecase(args: argparse.Namespace) -> int:
             client.ensure_unloaded(model)
             try:
                 controls = usecase_request_controls(case, model)
+                candidate = system_prompts.get(model.removesuffix(":latest"))
                 payload: dict[str, Any] = {
                     "model": model,
-                    "messages": [{"role": "user", "content": case["prompt"]}],
+                    "messages": (
+                        [{"role": "system", "content": candidate[1]}] if candidate else []
+                    ) + [{"role": "user", "content": case["prompt"]}],
                     "stream": False,
                     "keep_alive": controls["keep_alive"],
                     "options": controls["options"],
                 }
                 if controls["think"] != "auto":
                     payload["think"] = controls["think"]
+                json_format, json_source = json_formats[case["id"]]
+                if json_format is not None:
+                    payload["format"] = json_format
                 sampler = TelemetrySampler(TELEMETRY_INTERVAL).start()
                 start = time.monotonic()
                 try:
@@ -2817,11 +3008,8 @@ def benchmark_usecase(args: argparse.Namespace) -> int:
                 thinking = str(
                     message.get("thinking") or response.get("thinking") or ""
                 )
-                ok, problems = _acceptance_ok(content, case)
                 done_reason = str(response.get("done_reason") or "")
-                if done_reason == "length":
-                    ok = False
-                    problems.append("incomplete output: done_reason=length")
+                ok, problems, (fields_total, fields_matched) = usecase_acceptance(content, case, done_reason)
                 exhaustion, _repetition_detail = _reasoning_exhaustion(
                     content, thinking, done_reason
                 )
@@ -2860,10 +3048,16 @@ def benchmark_usecase(args: argparse.Namespace) -> int:
                         telemetry=telemetry,
                         wall=wall,
                         done_reason=done_reason,
+                        json_mode=json_source,
+                        json_fields=(fields_total, fields_matched),
+                        system_prompt=(
+                            (f"candidate:{candidate[0]}", hashlib.sha256(candidate[1].encode("utf-8")).hexdigest())
+                            if candidate else ("modelfile", "")
+                        ),
                     ),
                 )
                 print(
-                    f"  pass={ok} wall={wall:.2f}s "
+                    f"  pass={ok} wall={wall:.2f}s json_mode={json_source} "
                     f"problems={row['problems'] or 'none'}"
                 )
             finally:
@@ -3230,17 +3424,20 @@ def benchmark_rag_quality(args: argparse.Namespace) -> int:
                     f"{context}\n\nQuestion: {case['question']}"
                 )
                 num_predict = int(case.get("num_predict", default_num_predict))
-                sampler = TelemetrySampler(TELEMETRY_INTERVAL).start()
-                start = time.monotonic()
+                controls = usecase_request_controls({**case, "num_predict": num_predict}, answer_model)
+                thinking_setting = controls["think"] if think_policy == "auto" else think_policy == "true"
+                effective_think = str(thinking_setting).lower()
                 request = {
                     "model": answer_model,
                     "messages": [{"role": "user", "content": prompt}],
                     "stream": False,
-                    "keep_alive": KEEP_ALIVE,
-                    "options": {"num_predict": num_predict},
+                    "keep_alive": controls["keep_alive"],
+                    "options": controls["options"],
                 }
-                if think_policy != "auto":
-                    request["think"] = think_policy == "true"
+                if thinking_setting != "auto":
+                    request["think"] = thinking_setting
+                sampler = TelemetrySampler(TELEMETRY_INTERVAL).start()
+                start = time.monotonic()
                 try:
                     response = answer_client.json_request("/api/chat", request)
                 finally:
@@ -3319,7 +3516,7 @@ def benchmark_rag_quality(args: argparse.Namespace) -> int:
                     "passed": int(outcome == "pass"),
                     "failure_kinds": ";".join(failure_kinds),
                     "num_predict": num_predict,
-                    "think_policy": think_policy,
+                    "think_policy": effective_think,
                     "answer_chars": len(content),
                     "thinking_chars": len(thinking),
                     "done_reason": done_reason,
@@ -3398,7 +3595,8 @@ def benchmark_rag_quality(args: argparse.Namespace) -> int:
                         timestamp=iso_now(),
                         embed_model=embed_model,
                         embedding_scheme=scheme,
-                        think_policy=think_policy,
+                        think_policy=effective_think,
+                        request_options=request["options"],
                         question=case["question"],
                         target=case.get("target"),
                         top=[(round(score, 6), doc["id"]) for score, doc in selected],
@@ -3414,7 +3612,7 @@ def benchmark_rag_quality(args: argparse.Namespace) -> int:
                     f"retrieval={retrieval_ok} "
                     f"fact={fact_ok} language={evaluation['language_status']}/{language_ok} "
                     f"citation={citation_ok} abstention={abstention_ok} outcome={outcome} "
-                    f"failures={','.join(failure_kinds) or 'none'} think={think_policy}"
+                    f"failures={','.join(failure_kinds) or 'none'} think={effective_think}"
                 )
         try:
             answer_client.ensure_unloaded(answer_model)
@@ -3471,6 +3669,251 @@ def benchmark_rag_quality(args: argparse.Namespace) -> int:
             )
 
 
+ADJUDICATION_SCHEMA = "bc250.evaluator-adjudication.v1"
+ADJUDICATION_CLASSES = ("pass", "quality-fail", "incomplete")
+ADJUDICATION_VERDICTS = ("AGREE_NEW", "AGREE_OLD", "NEITHER")
+ADJUDICATION_CAUSES = ("EVALUATOR", "GOLD", "AMBIGUOUS")
+ADJUDICATION_AREAS = (
+    "field-bound-quantity", "numeric-normalization", "currency", "negation-contradiction",
+    "unsupported-claim", "scope", "completion", "strict-json", "extraction-oracle", "other",
+)
+ADJUDICATION_FIELDS = (
+    "key", "case_id", "model", "occurrence", "language", "task_class", "old_class", "new_class",
+    "verdict", "corrected_class", "cause", "evaluator_area", "rationale",
+)
+ADJUDICATION_RATIONALE_MAX = 200
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _empty_output_dir(value: str | None, default_name: str) -> Path:
+    directory = Path(value or f"{default_name}-{time.strftime('%Y%m%dT%H%M%S')}")
+    if directory.exists() and any(directory.iterdir()):
+        raise BenchmarkError(f"output directory must be empty: {directory}")
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _prior_class(record: dict[str, Any]) -> str:
+    outcome = str(record.get("outcome") or "")
+    if outcome in ADJUDICATION_CLASSES:
+        return outcome
+    if "passed" in record:
+        return "pass" if record["passed"] in (True, 1, "1", "true") else "quality-fail"
+    raise BenchmarkError(f"record {record.get('case_id')!r} has neither outcome nor passed")
+
+
+def rescore_records(records: list[dict[str, Any]], cases: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Score frozen responses offline with the packaged use-case evaluator. No inference."""
+    occurrences: dict[tuple[str, str], int] = {}
+    rows: list[dict[str, Any]] = []
+    for record in records:
+        case_id, model = str(record.get("case_id") or ""), str(record.get("model") or "")
+        if case_id not in cases:
+            raise BenchmarkError(f"frozen response references unknown case: {case_id!r}")
+        if not isinstance(record.get("response"), str):
+            raise BenchmarkError(f"frozen response for {case_id!r} has no response text")
+        occurrence = occurrences[(case_id, model)] = occurrences.get((case_id, model), 0) + 1
+        content = record["response"]
+        thinking = str(record.get("thinking") or "")
+        done_reason = str(record.get("done_reason") or "")
+        ok, problems, _fields = usecase_acceptance(content, cases[case_id], done_reason)
+        new_class = usecase_outcome(content, thinking, done_reason, ok)
+        old_class = _prior_class(record)
+        rows.append({
+            "key": f"{case_id}|{model}|{occurrence}",
+            "case_id": case_id,
+            "model": model,
+            "occurrence": occurrence,
+            "old_class": old_class,
+            "new_class": new_class,
+            "changed": old_class != new_class,
+            "problems": problems,
+        })
+    return rows
+
+
+def _load_change_keys(path: Path) -> set[str]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    keys: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str) and item.count("|") == 2:
+            keys.add(item)
+        elif isinstance(item, dict) and {"case_id", "model", "occurrence"} <= item.keys():
+            keys.add(f"{item['case_id']}|{item['model']}|{int(item['occurrence'])}")
+        else:
+            raise BenchmarkError(f"invalid expected-change entry: {item!r}")
+    if not keys:
+        raise BenchmarkError("expected-changes file lists no case keys")
+    return keys
+
+
+def benchmark_rescore(args: argparse.Namespace) -> int:
+    responses, cases_path = Path(args.responses), Path(args.cases)
+    records = [json.loads(line) for line in responses.read_text(encoding="utf-8").splitlines() if line.strip()]
+    case_list = json.loads(cases_path.read_text(encoding="utf-8"))
+    cases = {str(case["id"]): case for case in case_list}
+    first = rescore_records(records, cases)
+    second = rescore_records(records, cases)
+    deterministic = first == second
+    out = _empty_output_dir(args.output_dir, "rescore")
+    with (out / "rescore.jsonl").open("w", encoding="utf-8") as handle:
+        for row in first:
+            handle.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n")
+    changed = {row["key"] for row in first if row["changed"]}
+    expected = _load_change_keys(Path(args.expected_changes)) if args.expected_changes else None
+    review = set(args.review or [])
+    unknown_review = review - set(cases)
+    if unknown_review:
+        raise BenchmarkError("--review names unknown case ids: " + ", ".join(sorted(unknown_review)))
+    ledger_keys = changed | (expected or set())
+    entries = []
+    for row in first:
+        if row["key"] in ledger_keys or row["case_id"] in review:
+            case = cases[row["case_id"]]
+            entries.append({
+                "key": row["key"], "case_id": row["case_id"], "model": row["model"],
+                "occurrence": row["occurrence"],
+                "language": str(case.get("language") or case.get("lang") or ""),
+                "task_class": str(case.get("task_class") or case.get("category") or ""),
+                "old_class": row["old_class"], "new_class": row["new_class"],
+                "verdict": "", "corrected_class": "", "cause": "", "evaluator_area": "", "rationale": "",
+            })
+    source = {"responses_sha256": _sha256_file(responses), "cases_sha256": _sha256_file(cases_path),
+              "evaluator": "category-benchmark usecase_acceptance"}
+    (out / "ledger-template.json").write_text(json.dumps(
+        {"schema": ADJUDICATION_SCHEMA, "source": source, "entries": entries}, ensure_ascii=False, indent=2
+    ) + "\n", encoding="utf-8")
+    transitions: dict[str, int] = {}
+    for row in first:
+        if row["changed"]:
+            name = f"{row['old_class']}->{row['new_class']}"
+            transitions[name] = transitions.get(name, 0) + 1
+    summary = {
+        "schema": "bc250.evaluator-rescore.v1", "source": source, "records": len(first),
+        "deterministic": deterministic, "changed": len(changed), "transitions": transitions,
+        "expected_changes": None if expected is None else {
+            "expected": len(expected),
+            "missing": sorted(expected - changed),
+            "extra": sorted(changed - expected),
+            "match": expected == changed,
+        },
+        "ledger_entries": len(entries),
+    }
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Rescored {len(first)} frozen responses; deterministic={deterministic}; changed={len(changed)}")
+    if expected is not None:
+        print(f"Expected changes: {len(expected)}; missing={len(expected - changed)}; extra={len(changed - expected)}")
+    print(f"Ledger template: {out / 'ledger-template.json'} ({len(entries)} entries)")
+    if not deterministic:
+        print("ERROR: evaluator is not deterministic on identical input.", file=sys.stderr)
+        return 5
+    if expected is not None and expected != changed:
+        return 3
+    return 0
+
+
+def validate_adjudication_ledger(ledger: dict[str, Any]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Return (errors, entries). Rejects unknown fields so no corpus text can ride along."""
+    errors: list[str] = []
+    if ledger.get("schema") != ADJUDICATION_SCHEMA:
+        errors.append(f"schema must be {ADJUDICATION_SCHEMA}")
+    entries = ledger.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return errors + ["entries must be a non-empty list"], []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        where = f"entry {index}"
+        if not isinstance(entry, dict):
+            errors.append(f"{where}: not an object")
+            continue
+        where = f"entry {entry.get('key', index)}"
+        extra = set(entry) - set(ADJUDICATION_FIELDS)
+        missing = set(ADJUDICATION_FIELDS) - set(entry)
+        if extra:
+            errors.append(f"{where}: unknown fields {sorted(extra)}")
+        if missing:
+            errors.append(f"{where}: missing fields {sorted(missing)}")
+            continue
+        if entry["key"] in seen:
+            errors.append(f"{where}: duplicate key")
+        seen.add(entry["key"])
+        verdict, cause, area = entry["verdict"], entry["cause"], entry["evaluator_area"]
+        rationale = entry["rationale"]
+        if verdict not in ("", *ADJUDICATION_VERDICTS):
+            errors.append(f"{where}: invalid verdict {verdict!r}")
+        if verdict == "NEITHER" and entry["corrected_class"] not in ADJUDICATION_CLASSES:
+            errors.append(f"{where}: NEITHER needs corrected_class in {ADJUDICATION_CLASSES}")
+        if verdict != "NEITHER" and entry["corrected_class"]:
+            errors.append(f"{where}: corrected_class only allowed with NEITHER")
+        if verdict in ("AGREE_OLD", "NEITHER") and cause not in ADJUDICATION_CAUSES:
+            errors.append(f"{where}: disagreement needs cause in {ADJUDICATION_CAUSES}")
+        if cause and cause not in ADJUDICATION_CAUSES:
+            errors.append(f"{where}: invalid cause {cause!r}")
+        if cause == "EVALUATOR" and area not in ADJUDICATION_AREAS:
+            errors.append(f"{where}: EVALUATOR cause needs evaluator_area in {ADJUDICATION_AREAS}")
+        if area and area not in ADJUDICATION_AREAS:
+            errors.append(f"{where}: invalid evaluator_area {area!r}")
+        if not isinstance(rationale, str) or "\n" in rationale or len(rationale) > ADJUDICATION_RATIONALE_MAX:
+            errors.append(f"{where}: rationale must be one line of at most {ADJUDICATION_RATIONALE_MAX} characters")
+        elif verdict and not rationale.strip():
+            errors.append(f"{where}: adjudicated entry needs a rationale")
+    return errors, entries
+
+
+def benchmark_adjudication_summary(args: argparse.Namespace) -> int:
+    ledger = json.loads(Path(args.ledger).read_text(encoding="utf-8"))
+    errors, entries = validate_adjudication_ledger(ledger)
+    if errors:
+        for error in errors:
+            print(f"INVALID: {error}", file=sys.stderr)
+        return 2
+
+    def count(field: str, subset: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+        table: dict[str, dict[str, int]] = {}
+        for entry in subset:
+            bucket = table.setdefault(str(entry[field]) or "unknown", {})
+            bucket[entry["verdict"]] = bucket.get(entry["verdict"], 0) + 1
+        return table
+
+    done = [entry for entry in entries if entry["verdict"]]
+    final_classes = {
+        entry["key"]: {"AGREE_NEW": entry["new_class"], "AGREE_OLD": entry["old_class"]}.get(
+            entry["verdict"], entry["corrected_class"]
+        )
+        for entry in done
+    }
+    hypotheses: dict[str, list[str]] = {}
+    for entry in done:
+        if entry["cause"] == "EVALUATOR":
+            hypotheses.setdefault(entry["evaluator_area"], []).append(entry["key"])
+    verdicts = {name: sum(entry["verdict"] == name for entry in done) for name in ADJUDICATION_VERDICTS}
+    summary = {
+        "schema": "bc250.evaluator-adjudication-summary.v1",
+        "source": ledger.get("source", {}),
+        "status": "complete" if len(done) == len(entries) else "incomplete",
+        "entries": len(entries), "adjudicated": len(done), "pending": [e["key"] for e in entries if not e["verdict"]],
+        "verdicts": verdicts,
+        "by_language": count("language", done), "by_task_class": count("task_class", done),
+        "by_cause": {cause: sum(e["cause"] == cause for e in done) for cause in ADJUDICATION_CAUSES},
+        "evaluator_hypotheses": dict(sorted(hypotheses.items(), key=lambda item: (-len(item[1]), item[0]))),
+        "final_classes": final_classes,
+    }
+    out = _empty_output_dir(args.output_dir, "adjudication")
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    lines = [
+        f"Adjudication: {summary['status']} ({len(done)}/{len(entries)})",
+        "Verdicts: " + ", ".join(f"{name}={value}" for name, value in verdicts.items()),
+        "Causes: " + ", ".join(f"{name}={value}" for name, value in summary["by_cause"].items()),
+    ]
+    lines += [f"Evaluator hypothesis {area}: {len(keys)} case(s)" for area, keys in summary["evaluator_hypotheses"].items()]
+    (out / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines))
+    return 0 if summary["status"] == "complete" else 4
+
+
 def fmt(value: Any, suffix: str) -> str:
     if value is None or value == "":
         return "n/a"
@@ -3525,6 +3968,36 @@ def main() -> int:
         "usecase", help="one role-defining acceptance case per production model"
     )
     add_common(usecase, "http://127.0.0.1:11434")
+    usecase.add_argument(
+        "--system-prompts",
+        help=(
+            "DEC-058 A/B: candidate file (bc250.prompt-candidates.v1); send each matching model's candidate "
+            "as the system message instead of its Modelfile SYSTEM. Never changes production roles."
+        ),
+    )
+    rescore = sub.add_parser(
+        "rescore", help="offline: rescore frozen use-case responses with the packaged evaluator (no inference)"
+    )
+    rescore.add_argument("--responses", required=True, help="frozen results JSONL (case_id, model, response, done_reason)")
+    rescore.add_argument("--cases", required=True, help="case fixture the responses were generated from")
+    rescore.add_argument("--expected-changes", help="JSON list of recorded change keys CASE|MODEL|N to reproduce")
+    rescore.add_argument("--review", action="append", help="also add every occurrence of CASE_ID to the ledger")
+    rescore.add_argument("--output-dir", help="result directory; must be empty")
+    adjudication = sub.add_parser(
+        "adjudication-summary", help="offline: validate a filled adjudication ledger and summarize it"
+    )
+    adjudication.add_argument("--ledger", required=True)
+    adjudication.add_argument("--output-dir", help="result directory; must be empty")
+    usecase.add_argument(
+        "--json-mode",
+        choices=USECASE_JSON_MODES,
+        default="off",
+        help=(
+            "F-010 research arm for strict_json cases only: off (production request), "
+            "json (Ollama format=json) or schema (case json_schema, else derived from "
+            "required_json_keys). Never changes production roles."
+        ),
+    )
     translation = sub.add_parser(
         "translation", help="DE/FR office translation acceptance"
     )
@@ -3567,6 +4040,10 @@ def main() -> int:
         return benchmark_ocr(args)
     if args.category == "usecase":
         return benchmark_usecase(args)
+    if args.category == "rescore":
+        return benchmark_rescore(args)
+    if args.category == "adjudication-summary":
+        return benchmark_adjudication_summary(args)
     if args.category == "translation":
         return benchmark_translation(args)
     if args.category == "rag-cycle":

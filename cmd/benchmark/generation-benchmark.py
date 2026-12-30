@@ -303,9 +303,7 @@ def latency_budget(base: int, thinking: int, think_policy: str, model: str = "")
         "nonthinking-first-pass",
         "not-applicable",
         "request-think-false",
-        "system-selected-nonthinking",
         "task-generation",
-        "translation-task",
     }:
         return base
     capabilities = contract.get("catalog", {}).get("capabilities", {})
