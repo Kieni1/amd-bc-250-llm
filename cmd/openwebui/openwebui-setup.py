@@ -49,6 +49,7 @@ NORMAL_PROVIDER_LANES = {
 REQUEST_CUSTOM_PARAM_KEYS = frozenset(
     {
         "think",
+        "num_keep",
         "temperature",
         "top_p",
         "top_k",
@@ -57,9 +58,8 @@ REQUEST_CUSTOM_PARAM_KEYS = frozenset(
         "repeat_penalty",
     }
 )
-NATIVE_MODEL_PARAM_KEYS = frozenset({"system", "max_tokens", "keep_alive", "custom_params"})
+NATIVE_MODEL_PARAM_KEYS = frozenset({"system", "max_tokens", "keep_alive", "stream_response", "custom_params"})
 TESTING_MODEL_POLICY_KEYS = frozenset({"description", "tags", "custom_params", "qualification", "ordinary_user_visible"})
-_DISCOVERED_MODEL_CACHE: dict[str, list[str]] | None = None
 
 
 def desired_file() -> Path:
@@ -90,11 +90,13 @@ def load_desired_state() -> dict[str, Any]:
         for k in ("ollama", "task", "embedding", "rag", "application")
     ):
         raise RuntimeError(f"invalid Open WebUI desired state: {path}")
+    if not isinstance(data["task"].get("SYSTEM_MODEL"), str) or not data["task"]["SYSTEM_MODEL"].strip():
+        raise RuntimeError(f"{path}: task.SYSTEM_MODEL is required for Open WebUI 0.14")
     return data
 
 
 DESIRED = load_desired_state()
-TASK_MODEL = str(DESIRED["task"]["TASK_MODEL"])
+SYSTEM_MODEL = str(DESIRED["task"]["SYSTEM_MODEL"])
 EMBED_MODEL = str(DESIRED["embedding"]["RAG_EMBEDDING_MODEL"])
 
 
@@ -209,6 +211,8 @@ def validate_model_request_policy_shape(document: dict[str, Any]) -> None:
                 f"model {model_id} request params must be under params.custom_params: "
                 + ", ".join(params_misplaced)
             )
+        if "stream_response" in params and not isinstance(params["stream_response"], bool):
+            raise ApiError(f"model {model_id} params.stream_response must be boolean")
         unexpected_params = sorted(set(params) - NATIVE_MODEL_PARAM_KEYS)
         if unexpected_params:
             raise ApiError(
@@ -358,11 +362,7 @@ def merged_testing_model_policy(
 
 
 def discover_normal_provider_models() -> dict[str, list[str]]:
-    global _DISCOVERED_MODEL_CACHE
-    if _DISCOVERED_MODEL_CACHE is not None:
-        return {lane: list(models) for lane, models in _DISCOVERED_MODEL_CACHE.items()}
     if os.environ.get("BC250_OWUI_MODEL_DISCOVERY", "1").strip().lower() in {"0", "false", "no"}:
-        _DISCOVERED_MODEL_CACHE = {}
         return {}
     discovered: dict[str, list[str]] = {}
     for lane, default_url in NORMAL_PROVIDER_LANES.items():
@@ -372,18 +372,19 @@ def discover_normal_provider_models() -> dict[str, list[str]]:
         try:
             with urllib.request.urlopen(request, timeout=1.0) as response:
                 payload = json.loads(response.read())
-        except (OSError, urllib.error.URLError, json.JSONDecodeError):
-            continue
+        except (OSError, ValueError) as exc:
+            raise ApiError(f"Incomplete Ollama inventory for {lane}: {exc}") from exc
         rows = payload.get("models") if isinstance(payload, dict) else None
         if not isinstance(rows, list):
-            continue
-        names = sorted({
-            str(row.get("name") or row.get("model") or "").strip()
-            for row in rows if isinstance(row, dict)
-        } - {""})
-        discovered[lane] = names
-    _DISCOVERED_MODEL_CACHE = discovered
-    return {lane: list(models) for lane, models in discovered.items()}
+            raise ApiError(f"Incomplete Ollama inventory for {lane}: missing models list")
+        names: set[str] = set()
+        for row in rows:
+            name = (row.get("name") or row.get("model")) if isinstance(row, dict) else None
+            if not isinstance(name, str) or not name.strip() or name.strip() != name:
+                raise ApiError(f"Incomplete Ollama inventory for {lane}: invalid model name")
+            names.add(name)
+        discovered[lane] = sorted(names)
+    return discovered
 
 
 def auto_visible_model_record(
@@ -399,8 +400,12 @@ def auto_visible_model_record(
     for tag in policy.get("tags", []):
         if isinstance(tag, str) and tag and all(item["name"] != tag for item in tags):
             tags.append({"name": tag})
-    custom_params = policy.get("custom_params", {})
-    params = {"custom_params": custom_params} if isinstance(custom_params, dict) and custom_params else {}
+    custom_params = dict(policy.get("custom_params") or {})
+    params = {}
+    if "max_tokens" in custom_params:
+        params["max_tokens"] = custom_params.pop("max_tokens")
+    if custom_params:
+        params["custom_params"] = custom_params
     ordinary_user_visible = policy.get("ordinary_user_visible", True) is not False
     description = str(policy.get("description") or (
         f"Installed {lane}-lane model exposed for pre-v1 comparison testing. "
@@ -441,6 +446,33 @@ def auto_visible_model_record(
     return record
 
 
+def retired_preset_ids(document: dict[str, Any]) -> list[str]:
+    """Exact Open WebUI model records the package once shipped and now removes (DEC-059)."""
+    raw = document.get("retired_model_ids", [])
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+        raise ApiError("retired_model_ids must be a list of model ids")
+    shipped = {str(model.get("id")) for model in document.get("models", []) if isinstance(model, dict)}
+    overlap = shipped.intersection(raw)
+    if overlap:
+        raise ApiError(f"retired_model_ids overlaps shipped models: {sorted(overlap)}")
+    return list(raw)
+
+
+def remove_retired_presets(
+    client: Client,
+    document: dict[str, Any],
+    preset_models: dict[str, dict[str, Any]],
+    base_models: dict[str, dict[str, Any]],
+) -> bool:
+    """Delete exactly the listed retired package records; never pattern-match."""
+    removed = False
+    for model_id in retired_preset_ids(document):
+        if model_id in preset_models or model_id in base_models:
+            client.post("/api/v1/models/model/delete", {"id": model_id})
+            removed = True
+    return removed
+
+
 def retired_package_model_ids() -> set[str]:
     """Never auto-publish old package identities still installed before opt-in purge.
 
@@ -473,6 +505,11 @@ def effective_model_document(
     policies = testing_model_policies(document)
     retired = retired_package_model_ids()
     lanes = discover_normal_provider_models() if inventory is None else inventory
+    overlap = set(map(normalize_model_id, lanes.get("main", []))) & set(
+        map(normalize_model_id, lanes.get("task", []))
+    )
+    if overlap:
+        raise ApiError(f"Ambiguous Ollama IDs on main and task: {', '.join(sorted(overlap))}")
     for lane in ("main", "task"):
         for model_id in lanes.get(lane, []):
             if normalize_model_id(model_id) in retired:
@@ -608,7 +645,8 @@ def authenticate(client: Client, action: str) -> str:
     token = result.get("token") if isinstance(result, dict) else None
     role = result.get("role") if isinstance(result, dict) else None
     if not token:
-        raise ApiError("Open WebUI did not return an authentication token")
+        raise ApiError("Open WebUI did not issue a bearer session. Complete any required "
+                       "verification in Open WebUI and supply a protected administrator API key file.")
     if role != "admin":
         raise ApiError(f"authenticated user role is {role!r}, not 'admin'")
     return token
@@ -643,22 +681,42 @@ def apply_functions(client: Client) -> None:
             )
 
 
+def managed_selection(models, presets, bases):
+    """Leave operator-owned discoveries out of import, grant updates and status."""
+    selected = []
+    for model in models:
+        key = model["id"]
+        if is_auto_visible_model(model) and (
+            key in presets or (key in bases and not is_auto_visible_model(bases[key]))
+        ):
+            print(f"WARNING: skipping operator-managed model: {key}", file=sys.stderr)
+            continue
+        selected.append(model)
+    return selected
+
+
 def apply(client: Client) -> None:
+    source_models = load_models()
+    discovered_inventory = discover_normal_provider_models()
+    desired_models = effective_model_document(source_models, discovered_inventory)
+    # Protect every discovered ID from stale cleanup, including skipped overrides.
+    desired_ids = {str(model["id"]) for model in desired_models["models"]}
+    presets_before, bases_before = load_live_model_views(client)
+    desired_models = dict(desired_models, models=managed_selection(
+        desired_models["models"], presets_before, bases_before))
+
     client.post("/ollama/config/update", desired_ollama())
 
     client.post("/api/v1/configs/import", {"config": desired_application()})
 
-    task = client.get("/api/v1/tasks/config")
+    task = client.get("/api/v1/system_model/config")
     if not isinstance(task, dict):
         raise ApiError("task config response was not an object")
     task.update(desired_task())
-    client.post("/api/v1/tasks/config/update", task)
+    client.post("/api/v1/system_model/config/update", task)
     client.post("/api/v1/retrieval/embedding/update", desired_embedding())
     client.post("/api/v1/retrieval/config/update", desired_rag())
     apply_functions(client)
-    source_models = load_models()
-    discovered_inventory = discover_normal_provider_models()
-    desired_models = effective_model_document(source_models, discovered_inventory)
     client.post("/api/v1/models/import", model_import_payload(desired_models))
     try:
         preset_models, base_models = load_live_model_views(client)
@@ -666,7 +724,8 @@ def apply(client: Client) -> None:
         raise ApiError(
             f"Open WebUI model inspection unavailable for this API shape: {exc}"
         ) from exc
-    desired_ids = {str(model.get("id")) for model in desired_models["models"]}
+    if remove_retired_presets(client, source_models, preset_models, base_models):
+        preset_models, base_models = load_live_model_views(client)
     remove_stale_auto_visible_models(
         client, desired_ids, base_models, set(discovered_inventory)
     )
@@ -816,20 +875,18 @@ def model_view_map(
 def load_live_model_views(
     client: Client,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    # Open WebUI v0.13.3 represents curated presets and raw-model overrides in
-    # separate API views. Keep this explicit so a future pin change fails as an
-    # inspection-compatibility issue instead of looking like mass desired-state drift.
-    presets = model_view_map(
-        client.get("/api/v1/models/export"),
-        "model export",
-        base_model_id_is_none=False,
-    )
-    base_overrides = model_view_map(
-        client.get("/api/v1/models/base"),
-        "base-model view",
-        base_model_id_is_none=True,
-    )
-    return presets, base_overrides
+    # The 0.14.3 admin inventory includes offline records and their grants.
+    # Export embeds assets and can fail on unrelated operator background files.
+    records = require_list(client.get("/api/v1/models/all"), "saved models")
+    presets, bases = [], []
+    for raw in records:
+        item = require_object(raw, "saved model")
+        (bases if item.get("base_model_id") is None else presets).append(item)
+    derived = model_view_map(presets, "preset", base_model_id_is_none=False)
+    direct = model_view_map(bases, "base-model view", base_model_id_is_none=True)
+    if derived.keys() & direct.keys():
+        raise ApiError("duplicate saved model id across preset and base records")
+    return derived, direct
 
 
 def live_model_record(
@@ -923,10 +980,8 @@ def print_verbose_summary(models: list[dict[str, Any]], functions: list[dict[str
         if custom_params:
             effective = ", ".join(f"{key}={custom_params[key]}" for key in sorted(custom_params))
             extras.append(f"effective: {effective}")
-        elif "think" in params:
-            extras.append(f"think={params['think']}")
-        elif "translation" in model_id:
-            extras.append("think=omitted")
+        if "think" not in custom_params:
+            extras.append(f"think={params['think']}" if "think" in params else "think=omitted (provider default)")
         if filters:
             extras.append("filters=" + ",".join(str(value) for value in filters))
         print(f"  {model_id}")
@@ -958,7 +1013,7 @@ def print_verbose_summary(models: list[dict[str, Any]], functions: list[dict[str
 
     print()
     print("Task and document retrieval")
-    print(f"  Task model:       {TASK_MODEL}")
+    print(f"  Task model:       {SYSTEM_MODEL}")
     print(f"  Embedding model:  {EMBED_MODEL}")
     print(f"  Extraction:       {DESIRED['rag'].get('CONTENT_EXTRACTION_ENGINE', 'unknown')}")
     print(
@@ -1003,7 +1058,7 @@ def status(client: Client, authenticated: bool, *, verbose: bool = False) -> int
         if canonical(ollama.get(key)) != canonical(desired[key]):
             problems.append(f"Ollama config differs: {key}")
 
-    task = require_object(client.get("/api/v1/tasks/config"), "task config")
+    task = require_object(client.get("/api/v1/system_model/config"), "task config")
     expected_task = desired_task()
     for key, value in expected_task.items():
         if canonical(task.get(key)) != canonical(value):
@@ -1055,14 +1110,24 @@ def status(client: Client, authenticated: bool, *, verbose: bool = False) -> int
         if bool(live.get("is_global")) != desired_function["is_global"]:
             problems.append(f"Package function global state differs: {function_id}")
 
-    discovered_inventory = discover_normal_provider_models()
-    desired_document = effective_model_document(load_models(), discovered_inventory)
+    source_document = load_models()
+    try:
+        discovered_inventory = discover_normal_provider_models()
+        desired_document = effective_model_document(source_document, discovered_inventory)
+    except ApiError as exc:
+        print(f"Open WebUI model inspection unavailable: {exc}")
+        return 1
     desired_models = desired_document["models"]
     try:
         preset_models, base_models = load_live_model_views(client)
     except ApiError as exc:
         print(f"Open WebUI model inspection unavailable for this API shape: {exc}")
         return 1
+    desired_ids = {str(model["id"]) for model in desired_models}
+    desired_models = managed_selection(desired_models, preset_models, base_models)
+    for model_id in retired_preset_ids(source_document):
+        if model_id in preset_models or model_id in base_models:
+            problems.append(f"Retired package model still present: {model_id}")
 
     active_presets = 0
     active_base_overrides = 0
@@ -1128,7 +1193,6 @@ def status(client: Client, authenticated: bool, *, verbose: bool = False) -> int
                     "(package public read grant must be absent)"
                 )
 
-    desired_ids = {str(model.get("id")) for model in desired_models}
     for model_id, live in base_models.items():
         if model_id in desired_ids or not is_auto_visible_model(live):
             continue
@@ -1140,6 +1204,7 @@ def status(client: Client, authenticated: bool, *, verbose: bool = False) -> int
         print("Desired-state drift: detected")
         for problem in problems:
             print(f"  - {problem}")
+        print("Repair: OWUI_API_KEY=TEMPORARY_ADMIN_KEY sudo -E bc250 advanced openwebui apply (docs/OPENWEBUI.md)")
         return 2
     print("Desired-state drift: none in package-owned settings")
     expected_presets = sum(1 for item in desired_models if item.get("base_model_id") is not None and item.get("is_active") is True)
@@ -1257,15 +1322,23 @@ def maintenance_api_key(client: Client, authenticated_token: str) -> str:
     except ApiError as exc:
         if "GET /api/v1/auths/api_key: HTTP 404:" not in str(exc):
             raise
-        current = None
-    if isinstance(current, dict):
-        existing = current.get("api_key")
+    else:
+        existing = current.get("api_key") if isinstance(current, dict) else None
         if isinstance(existing, str) and is_openwebui_api_key(existing):
             return existing
-    created = require_object(
-        client.post("/api/v1/auths/api_key"),
-        "Open WebUI API-key creation",
-    )
+        # A successful GET in 0.14 returns only a hint. POST would rotate it.
+        raise ApiError(
+            "Open WebUI did not confirm key absence. Supply the existing protected "
+            "API key file or rotate the key explicitly in Open WebUI."
+        )
+    try:
+        created = require_object(
+            client.post("/api/v1/auths/api_key"),
+            "Open WebUI API-key creation",
+        )
+    except ApiError as exc:
+        raise ApiError("API-key creation failed. Sign in again with a recent administrator "
+                       "session or supply a protected key file.") from exc
     api_key = created.get("api_key")
     if not isinstance(api_key, str) or not is_openwebui_api_key(api_key):
         raise ApiError("Open WebUI did not return a valid API key")
@@ -1275,21 +1348,20 @@ def maintenance_api_key(client: Client, authenticated_token: str) -> str:
 def save_default_maintenance_api_key(
     client_url: str, client: Client, authenticated_token: str
 ) -> None:
-    api_key = maintenance_api_key(client, authenticated_token)
-    verify_token(client_url, api_key)
     replace_legacy = False
-    if DEFAULT_TOKEN_FILE.is_file():
+    if DEFAULT_TOKEN_FILE.exists() or DEFAULT_TOKEN_FILE.is_symlink():
         existing = read_token_file(str(DEFAULT_TOKEN_FILE))
         if is_openwebui_api_key(existing):
-            raise ApiError(f"refusing to overwrite existing API key file: {DEFAULT_TOKEN_FILE}")
+            verify_token(client_url, existing)
+            return
         replace_legacy = True
+    api_key = maintenance_api_key(client, authenticated_token)
+    verify_token(client_url, api_key)
     write_token_file(str(DEFAULT_TOKEN_FILE), api_key, replace=replace_legacy)
-    try:
-        saved = read_token_file(str(DEFAULT_TOKEN_FILE))
-        verify_token(client_url, saved)
-    except Exception:
-        DEFAULT_TOKEN_FILE.unlink(missing_ok=True)
-        raise
+    # A transient second verification failure must not discard the only
+    # local copy of a key that has already verified successfully.
+    saved = read_token_file(str(DEFAULT_TOKEN_FILE))
+    verify_token(client_url, saved)
     print(f"Saved verified BC-250 maintenance API key: {DEFAULT_TOKEN_FILE}")
 
 
