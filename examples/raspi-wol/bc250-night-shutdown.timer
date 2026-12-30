@@ -8,6 +8,10 @@ OnCalendar=Mon..Fri 18:45:00
 OnCalendar=Mon..Fri 19:00:00
 OnCalendar=Mon..Fri 19:15:00
 OnCalendar=Mon..Fri 19:30:00
+OnCalendar=Mon..Fri 19:45:00
+OnCalendar=Mon..Fri 20:00:00
+OnCalendar=Mon..Fri 20:15:00
+OnCalendar=Mon..Fri 20:30:00
 Persistent=false
 AccuracySec=1min
 

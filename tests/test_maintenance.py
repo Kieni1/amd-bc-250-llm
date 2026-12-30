@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -407,6 +408,157 @@ class MaintenanceTests(unittest.TestCase):
             self.assertIn("TCP activity inspection failed", result.stdout)
             self.assertNotIn("--no-block poweroff", calls.read_text(encoding="utf-8"))
 
+    def _safe_power(self, ss_lines: list[str], now: str, *, recent_log: bool | None = None,
+                    start: str = "18:30", log_text: str | None = None) -> tuple[str, str]:
+        script = ROOT / "cmd/maintenance/safe-power.sh"
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            calls = tmp / "systemctl.calls"
+            calls.write_text("", encoding="utf-8")
+            body = "".join(f"printf '%s\\n' '{line}'\n" for line in ss_lines)
+            (tmp / "ss").write_text("#!/usr/bin/env bash\n" + body, encoding="utf-8")
+            (tmp / "logger").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            (tmp / "systemctl").write_text(
+                "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"$SYSTEMCTL_CALLS\"\n"
+                "[[ ${1-} == is-active ]] && exit 1\nexit 0\n", encoding="utf-8")
+            for helper in tmp.iterdir():
+                helper.chmod(0o755)
+            access = tmp / "access.log"
+            if log_text is not None:
+                access.write_text(log_text, encoding="utf-8")
+            if recent_log is not None:
+                access.write_text("GET /api/chat\n", encoding="utf-8")
+                if not recent_log:
+                    old = time.time() - 3600
+                    os.utime(access, (old, old))
+            result = subprocess.run(
+                [str(script)],
+                env=os.environ | {"PATH": f"{tmp}:{os.environ['PATH']}", "SYSTEMCTL_CALLS": str(calls),
+                                  "REQUIRE_WOL": "0", "BC250_SAFE_POWER_NOW": now, "NIGHT_POWER_START": start,
+                                  "BC250_HTTP_ACCESS_LOG": str(access)},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            return result.stdout, calls.read_text(encoding="utf-8")
+
+    def test_n8_idle_browser_tab_defers_for_at_most_two_hours(self) -> None:
+        tab = "0 0 192.168.1.191:443 192.168.1.50:51000"
+        out, calls = self._safe_power([tab], "19:15")
+        self.assertIn("active protected HTTPS connection", out)
+        self.assertNotIn("--no-block poweroff", calls)
+        out, calls = self._safe_power([tab], "20:30", recent_log=False)
+        self.assertIn("Ignoring 1 idle browser connection(s): more than 120 minutes after 18:30 (N8).", out)
+        self.assertIn("--no-block poweroff", calls)
+        out, calls = self._safe_power(["0 0 192.168.1.191:80 192.168.1.50:51001"], "20:45")
+        self.assertIn("--no-block poweroff", calls, "no access log means no evidence of activity")
+
+    def test_n8_session_renewal_of_an_idle_tab_is_not_activity(self) -> None:
+        tab = "0 0 192.168.1.191:443 192.168.1.50:51000"
+        def line(age: int, request: str) -> str:
+            stamp = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(time.time() - age * 60))
+            return f'192.168.1.50 - - [{stamp}] "{request} HTTP/1.1" 200 40 "-" "-"\n'
+        renewal = "POST /api/v1/auths/sessions/refresh/browser"
+        poll = "".join(line(age, "GET /_app/version.json") for age in range(20, 0, -1))
+        idle = line(90, "GET /api/v1/chats/") + line(17, renewal) + poll + line(0, renewal)
+        _out, calls = self._safe_power([tab], "20:30", log_text=idle)
+        self.assertIn("--no-block poweroff", calls)
+        _out, calls = self._safe_power([tab], "20:30", log_text=line(3, renewal))
+        self.assertIn("--no-block poweroff", calls)
+        busy = line(5, "POST /api/chat/completions") + poll + line(0, renewal)
+        out, calls = self._safe_power([tab], "20:30", log_text=busy)
+        self.assertIn("browser sessions sent requests within the last 15 minutes", out)
+        self.assertNotIn("--no-block poweroff", calls)
+
+    def test_n8_only_successful_version_polls_are_idle(self) -> None:
+        tab = "0 0 192.168.1.191:443 192.168.1.50:51000"
+        stamp = time.strftime("%d/%b/%Y:%H:%M:%S +0000", time.gmtime(time.time() - 60))
+        poll = f'192.168.1.50 - - [{stamp}] "GET /_app/version.json?v=1 HTTP/1.1" 304 0 "-" "-"\n'
+        _, calls = self._safe_power([tab], "20:30", log_text=poll)
+        self.assertIn("--no-block poweroff", calls)
+        for entry in (poll.replace("304", "503"), poll.replace("GET", "POST"),
+                      poll.replace("version.json", "version.json.bak"),
+                      poll.replace("GET /_app/version.json", "POST /api/v1/auths/sessions/refresh/browser")):
+            _, calls = self._safe_power([tab], "20:30", log_text=entry)
+            self.assertNotIn("--no-block poweroff", calls)
+
+    def test_n8_proxy_and_activity_boundaries(self) -> None:
+        frontend = '0 0 192.168.1.191:443 192.168.1.50:51000 users:(("nginx",pid=10,fd=1))'
+        proxy = '0 0 127.0.0.1:51312 127.0.0.1:3000 users:(("nginx",pid=10,fd=2))'
+        backend = '0 0 127.0.0.1:3000 127.0.0.1:51312 users:(("rootlessport",pid=11,fd=3))'
+        sockets = [proxy, backend, frontend]
+        stamp = time.strftime("%d/%b/%Y:%H:%M:%S +0200", time.gmtime(time.time() + 7140))
+        url = "/api/v1/auths/sessions/refresh/browser"
+        renewal = f'192.168.1.50 - - [{stamp}] "POST {url}?x=1 HTTP/2.0" 200 50 "-" "-"\n'
+        _, calls = self._safe_power(sockets, "20:30", log_text=renewal)
+        self.assertIn("--no-block poweroff", calls)
+        for entries in (renewal.replace("POST", "GET"), renewal.replace(" 200 ", " 401 "),
+                        renewal.replace("+0200", "-0200"), renewal.replace(url, url + "-other"), "broken\n" + renewal,
+                        renewal.replace(url, "/api/chat") + renewal * 500, renewal.rstrip()):
+            _, calls = self._safe_power(sockets, "20:30", log_text=entries)
+            self.assertNotIn("--no-block poweroff", calls)
+        for lines in ([backend, proxy], [frontend, proxy.replace("nginx", "curl")],
+                      [frontend, proxy.split(" users:")[0]], [*sockets, proxy.replace("3000", "11434")]):
+            _, calls = self._safe_power(lines, "20:30", log_text=renewal)
+            self.assertNotIn("--no-block poweroff", calls)
+
+    def test_first_power_setup_after_missing_pruning_key_spans_midnight(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            config = tmp / "maintenance.env"
+            config.write_text(f"DRY_RUN=0\nNIGHT_POWER_START=23:00\nOWUI_API_KEY_FILE={tmp}/missing\n", encoding="utf-8")
+            command = """
+                source "$1"
+                ask_yes_no() { [[ "$1" != "Configure Wake"* ]]; }
+                ask_power_action() { echo poweroff; }
+                ask_power_time() { echo "$1"; }
+                disable_units() { echo "disabled $*"; }
+                enable_units() { echo "enabled $*"; }
+                systemctl() { :; }
+                setup_pruning
+                setup_power
+            """
+            result = subprocess.run(
+                ["bash", "-c", command, "maintenance-test", str(ROOT / "cmd/maintenance/maintenance.sh")],
+                env=os.environ | {"BC250_MAINTENANCE_CONFIG": str(config), "BC250_POWER_DROPIN_DIR": str(tmp)},
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("skipping upload pruning", result.stdout)
+            self.assertNotIn("enabled owui-prune", result.stdout)
+            self.assertIn("disabled owui-prune.timer", result.stdout)
+            self.assertIn("DRY_RUN=1", config.read_text(encoding="utf-8"))
+            self.assertIn("enabled bc250-night-shutdown.timer", result.stdout)
+            schedule = (tmp / "schedule.conf").read_text(encoding="utf-8")
+            self.assertEqual(schedule.count("OnCalendar=Mon..Fri "), 4)
+            self.assertEqual(schedule.count("OnCalendar=Tue..Sat "), 5)
+            self.assertIn("OnCalendar=Tue..Sat 01:00:00", schedule)
+
+    def test_n8_recent_requests_or_other_activity_still_defer_after_grace(self) -> None:
+        tab = "0 0 192.168.1.191:443 192.168.1.50:51000"
+        out, calls = self._safe_power([tab], "20:30", recent_log=True)
+        self.assertIn("browser sessions sent requests within the last 15 minutes", out)
+        self.assertNotIn("--no-block poweroff", calls)
+        out, calls = self._safe_power([tab, "0 0 127.0.0.1:11434 127.0.0.1:52000"], "20:30", recent_log=False)
+        self.assertIn("main Ollama connection", out)
+        self.assertNotIn("--no-block poweroff", calls)
+        out, calls = self._safe_power([tab, "0 0 192.168.1.191:22 192.168.1.118:39396"], "21:00")
+        self.assertIn("SSH connection", out)
+        self.assertNotIn("--no-block poweroff", calls)
+        out, calls = self._safe_power(["0 0 192.168.1.191:45000 203.0.113.10:443"], "21:00")
+        self.assertIn("configured remote endpoint", out, "outbound HTTPS is not a browser tab")
+
+    def test_n8_grace_window_follows_configured_start_across_midnight(self) -> None:
+        tab = "0 0 192.168.1.191:443 192.168.1.50:51000"
+        _out, calls = self._safe_power([tab], "00:30", start="23:00")
+        self.assertNotIn("--no-block poweroff", calls)
+        _out, calls = self._safe_power([tab], "01:00", start="23:00")
+        self.assertIn("--no-block poweroff", calls)
+        _out, calls = self._safe_power([tab], "12:00", start="18:30")
+        self.assertNotIn("--no-block poweroff", calls, "outside the night window tabs keep deferring")
+        schedule = (ROOT / "examples/raspi-wol/bc250-night-shutdown.timer").read_text(encoding="utf-8")
+        self.assertEqual(schedule.count("OnCalendar=Mon..Fri "), 9)
+        self.assertIn("OnCalendar=Mon..Fri 20:30:00", schedule)
+        self.assertIn("range(0, 121, 15)", (ROOT / "cmd/maintenance/maintenance.sh").read_text(encoding="utf-8"))
+
     def test_safe_power_detects_local_ssh_endpoint_and_defers(self) -> None:
         script = ROOT / "cmd/maintenance/safe-power.sh"
         with tempfile.TemporaryDirectory() as temporary:
@@ -595,11 +747,13 @@ class MaintenanceTests(unittest.TestCase):
                 'SAFE_POWER_PORTS="22 8443"\n'
                 "NIGHT_POWER_ACTION=suspend\n"
                 "REQUIRE_WOL=1\n"
+                "NIGHT_POWER_START=22:45\nBROWSER_DEFER_MINUTES=60\nBROWSER_ACTIVE_MINUTES=9\n"
                 "OWUI_API_KEY=must-not-be-forwarded\n",
                 encoding="utf-8",
             )
             helper.write_text(
                 "#!/usr/bin/env bash\n"
+                'echo "$NIGHT_POWER_START $BROWSER_DEFER_MINUTES $BROWSER_ACTIVE_MINUTES"\n'
                 "printf 'ports=%s\naction=%s\nrequire_wol=%s\nssh=%s\napi_key=%s\n' \"${SAFE_POWER_PORTS-}\" \"${NIGHT_POWER_ACTION-}\" \"${REQUIRE_WOL-}\" \"${BC250_SAFE_POWER_EXEMPT_SSH-}\" \"${OWUI_API_KEY-}\"\n",
                 encoding="utf-8",
             )
@@ -622,6 +776,7 @@ class MaintenanceTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertIn("22:45 60 9", result.stdout)
             self.assertIn("ports=22 8443", result.stdout)
             self.assertIn("action=suspend", result.stdout)
             self.assertIn("require_wol=1", result.stdout)
