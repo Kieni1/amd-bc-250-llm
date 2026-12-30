@@ -36,7 +36,6 @@ REQUIRED_READ = {"principal_type": "user", "principal_id": "*", "permission": "r
 
 PRODUCTION_MODEL_IDS = {
     "bc250-office-standard",
-    "bc250-office-generalist",
     "bc250-office-documents",
     "bc250-office-translation-de-fr",
     "bc250-office-translation-fr-de",
@@ -45,7 +44,6 @@ PRODUCTION_MODEL_IDS = {
     "bc250-office-deep-reasoning",
     "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl:latest",
     "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl:latest",
-    "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest",
     "prod-translate-gemma4-sub-e4b-17s-q4-k-xl:latest",
     "prod-qwen35-9b-unsloth-q6-k:latest",
     "prod-gpt-oss20b-ggml-org-mxfp4:latest",
@@ -78,7 +76,7 @@ def status_responses(*, include_required_grants: bool = True) -> dict[str, Any]:
     return {
         "/api/v1/configs/export": OPENWEBUI.desired_application(),
         "/ollama/config": OPENWEBUI.desired_ollama(),
-        "/api/v1/tasks/config": OPENWEBUI.desired_task(),
+        "/api/v1/system_model/config": OPENWEBUI.desired_task(),
         "/api/v1/retrieval/embedding": OPENWEBUI.desired_embedding(),
         "/api/v1/retrieval/config": OPENWEBUI.desired_rag(),
         "/api/v1/functions/export": OPENWEBUI.load_functions(),
@@ -97,6 +95,12 @@ class FakeClient:
         del path
 
     def get(self, path: str) -> Any:
+        if path == "/api/v1/models/all":
+            presets = self.responses["/api/v1/models/export"]
+            bases = self.responses["/api/v1/models/base"]
+            if not isinstance(presets, list) or not isinstance(bases, list):
+                return {}
+            return copy.deepcopy(presets + bases)
         if path not in self.responses:
             raise AssertionError(f"unexpected GET {path}")
         return copy.deepcopy(self.responses[path])
@@ -147,7 +151,7 @@ class FakeApplyClient:
         self.calls: list[tuple[str, str, Any | None]] = []
         presets, bases = live_model_views(include_required_grants=include_required_grants)
         self.responses = {
-            "/api/v1/tasks/config": {"unrelated": "preserved"},
+            "/api/v1/system_model/config": {"unrelated": "preserved"},
             "/api/v1/functions/list": OPENWEBUI.load_functions(),
             "/api/v1/models/export": presets,
             "/api/v1/models/base": bases,
@@ -155,6 +159,12 @@ class FakeApplyClient:
 
     def get(self, path: str) -> Any:
         self.calls.append(("GET", path, None))
+        if path == "/api/v1/models/all":
+            presets = self.responses["/api/v1/models/export"]
+            bases = self.responses["/api/v1/models/base"]
+            if not isinstance(presets, list) or not isinstance(bases, list):
+                return {}
+            return copy.deepcopy(presets + bases)
         if path not in self.responses:
             raise AssertionError(f"unexpected GET {path}")
         return copy.deepcopy(self.responses[path])
@@ -181,6 +191,68 @@ class FakeApplyClient:
 
 
 class OpenWebUIStatusTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(mock.patch.dict(os.environ, {"BC250_OWUI_MODEL_DISCOVERY": "0"}))
+
+    def test_incomplete_or_ambiguous_inventory_stops_before_writes(self) -> None:
+        for inputs in (
+            [OSError("offline")],
+            [io.BytesIO(b'{"models":[{"model":"good"},{"other":"bad"}]}')],
+            [io.BytesIO(b'{"models":[{"name":"demo"}]}'),
+             io.BytesIO(b'{"models":[{"name":"demo:latest"}]}')],
+        ):
+            client = FakeApplyClient()
+            with mock.patch.dict(os.environ, {"BC250_OWUI_MODEL_DISCOVERY": "1"}), \
+                 mock.patch.object(OPENWEBUI.urllib.request, "urlopen", side_effect=inputs), \
+                 self.assertRaises(OPENWEBUI.ApiError):
+                OPENWEBUI.apply(client)
+            self.assertFalse(any(m == "POST" for m, _, _ in client.calls))
+
+    def test_valid_empty_inventory_and_operator_override(self) -> None:
+        with mock.patch.dict(os.environ, {"BC250_OWUI_MODEL_DISCOVERY": "1"}), \
+             mock.patch.object(OPENWEBUI.urllib.request, "urlopen",
+                               side_effect=[io.BytesIO(b'{"models":[]}') for _ in range(2)]):
+            self.assertEqual(OPENWEBUI.discover_normal_provider_models(), {"main": [], "task": []})
+        client = FakeApplyClient()
+        client.responses["/api/v1/models/base"].append(
+            {"id": "local:latest", "base_model_id": None, "meta": {"description": "mine"}})
+        with mock.patch.object(OPENWEBUI, "discover_normal_provider_models",
+                               return_value={"main": ["local:latest"], "task": []}), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as warnings:
+            OPENWEBUI.apply(client)
+            status = FakeClient()
+            status.responses["/api/v1/models/base"].append(
+                {"id": "local:latest", "base_model_id": None, "meta": {"description": "mine"}})
+            self.assertEqual(OPENWEBUI.status(status, True), 0)
+            self.assertEqual(warnings.getvalue().count("skipping operator-managed model: local:latest"), 2)
+        self.assertIn("skipping operator-managed model: local:latest", warnings.getvalue())
+        payload = next(data for _, path, data in client.calls if path == "/api/v1/models/import")
+        ids = {m["id"] for m in payload["models"]}
+        self.assertIn("bc250-office-documents", ids)
+        self.assertNotIn("local:latest", ids)
+        self.assertFalse(any(data.get("id") == "local:latest" for method, _, data in client.calls
+                             if method == "POST" and isinstance(data, dict)))
+
+    def test_hint_never_rotates_existing_key(self) -> None:
+        client = mock.Mock()
+        client.get.side_effect = [{"ENABLE_API_KEYS": True}, {"api_key": "sk-...1234"}]
+        with self.assertRaisesRegex(OPENWEBUI.ApiError, "existing protected"):
+            OPENWEBUI.maintenance_api_key(client, "signed-in")
+        client.post.assert_not_called()
+
+    def test_existing_key_checked_before_any_remote_creation(self) -> None:
+        client = mock.Mock()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "key"
+            path.write_text("sk-" + "c" * 32)
+            with mock.patch.object(OPENWEBUI, "DEFAULT_TOKEN_FILE", path), \
+                 mock.patch.object(OPENWEBUI, "read_token_file", return_value=path.read_text()), \
+                 mock.patch.object(OPENWEBUI, "verify_token") as verify:
+                OPENWEBUI.save_default_maintenance_api_key("url", client, "session")
+                verify.assert_called_once_with("url", path.read_text())
+                client.get.assert_not_called()
+                client.post.assert_not_called()
+
 
     def test_apply_owns_persisted_application_policy_and_testing_visibility(self) -> None:
         client = FakeApplyClient()
@@ -188,7 +260,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
         posts = [(path, payload) for method, path, payload in client.calls if method == "POST"]
         app_payload = next(payload for path, payload in posts if path == "/api/v1/configs/import")
         self.assertEqual(app_payload, {"config": OPENWEBUI.desired_application()})
-        self.assertFalse(app_payload["config"]["evaluation.arena.enable"])
+        self.assertFalse(app_payload["config"]["tether.enable"])
 
         model_payload = next(payload for path, payload in posts if path == "/api/v1/models/import")
         base_overrides = {
@@ -201,7 +273,6 @@ class OpenWebUIStatusTests(unittest.TestCase):
             {
                 "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl:latest",
                 "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl:latest",
-                "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest",
                 "prod-translate-gemma4-sub-e4b-17s-q4-k-xl:latest",
                 "prod-qwen35-9b-unsloth-q6-k:latest",
                 "prod-gpt-oss20b-ggml-org-mxfp4:latest",
@@ -213,7 +284,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
 
     def test_apply_preserves_unowned_task_fields_across_openwebui_012_schema(self) -> None:
         client = FakeApplyClient()
-        client.responses["/api/v1/tasks/config"] = {
+        client.responses["/api/v1/system_model/config"] = {
             "unrelated": "preserved",
             "openwebui_012_extra": {"nested": [1, 2, 3]},
         }
@@ -221,7 +292,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
         task_payload = next(
             payload
             for method, path, payload in client.calls
-            if method == "POST" and path == "/api/v1/tasks/config/update"
+            if method == "POST" and path == "/api/v1/system_model/config/update"
         )
         self.assertEqual(task_payload["unrelated"], "preserved")
         self.assertEqual(task_payload["openwebui_012_extra"], {"nested": [1, 2, 3]})
@@ -270,32 +341,53 @@ class OpenWebUIStatusTests(unittest.TestCase):
         self.assertEqual(
             OPENWEBUI.desired_application(),
             {
-                "evaluation.arena.enable": False,
+                "tether.enable": False,
                 "openai.enable": False,
-                "direct.enable": False,
+                "tasks.enable": False,
                 "code_execution.enable": False,
                 "code_interpreter.enable": False,
                 "memories.enable": False,
                 "ui.enable_community_sharing": False,
-                "direct.integrations.enable": False,
+                "chat.programmatic_tool_calling.enable": False,
                 "channels.enable": False,
                 "channels.encryption.enable": False,
                 "apps.enable": False,
                 "subagents.enable": False,
                 "automations.enable": False,
                 "calendar.enable": False,
+                "canvas.enable": False,
+                "artifacts.enable": False,
                 "chat.tool_search.enable": False,
                 "audio.realtime.enabled": False,
                 "web.search.enable": False,
                 "google_drive.enable": False,
                 "onedrive.enable": False,
+                "system_model.voice.prompt.enable": False,
+                "video_generation.enable": False,
+                "image_generation.enable": False,
+                "images.edit.enable": False,
+                "chat.context_compaction.enable": False,
+                "notes.enable": False,
+                "users.enable_status": False,
+                "ui.default_locale": "de-DE",
+                "ui.default_models": "bc250-office-standard",
+                "ui.prompt_suggestions": [],
             },
         )
 
     def test_rag_owns_persisted_upload_policy(self) -> None:
         rag = OPENWEBUI.desired_rag()
         self.assertEqual(rag["FILE_MAX_SIZE"], 128)
-        self.assertEqual(rag["FILE_MAX_COUNT"], 20)
+        self.assertEqual(rag["FILE_MAX_COUNT"], 5)
+        # Nominal evidence budget only. History, wrappers and tokenizers vary.
+        self.assertEqual(rag["TEXT_SPLITTER"], "token")
+        self.assertEqual(rag["RAG_FULL_TEXT_THRESHOLD_TYPE"], "token")
+        attached = rag["FILE_MAX_COUNT"] * rag["RAG_FULL_TEXT_THRESHOLD"]
+        evidence = attached + rag["TOP_K"] * rag["CHUNK_SIZE"]
+        profiles = json.loads((ROOT / "models/model-profiles.json").read_text())["profiles"]
+        documents = next(row for row in OPENWEBUI.load_models()["models"] if row["id"] == "bc250-office-documents")
+        context = profiles[documents["base_model_id"].split(":")[0]]["product_context_default"]
+        self.assertGreaterEqual(context - evidence - documents["params"]["custom_params"]["num_keep"], 2048)
         self.assertIn("pdf", rag["ALLOWED_FILE_EXTENSIONS"])
         self.assertIn("docx", rag["ALLOWED_FILE_EXTENSIONS"])
 
@@ -312,9 +404,9 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "Embedding config differs: RAG_EMBEDDING_QUERY_PREFIX", output.getvalue()
         )
 
-    def test_status_detects_arena_drift(self) -> None:
+    def test_status_detects_tether_drift(self) -> None:
         current = OPENWEBUI.desired_application()
-        current["evaluation.arena.enable"] = True
+        current["tether.enable"] = True
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(
@@ -322,7 +414,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                 2,
             )
         self.assertIn(
-            "Application config differs: evaluation.arena.enable", output.getvalue()
+            "Application config differs: tether.enable", output.getvalue()
         )
 
     def test_status_detects_testing_visibility_drift(self) -> None:
@@ -372,6 +464,8 @@ class OpenWebUIStatusTests(unittest.TestCase):
                 "/api/v1/functions/id/bc250_translation_direction/toggle",
                 "/api/v1/functions/create",
                 "/api/v1/functions/id/bc250_deep_residency/toggle",
+                "/api/v1/functions/create",
+                "/api/v1/functions/id/bc250_office_quality/toggle",
             ],
         )
         create_payload = client.calls[0][1]
@@ -389,7 +483,8 @@ class OpenWebUIStatusTests(unittest.TestCase):
         self.assertIn("Package-owned Open WebUI roles", text)
         self.assertIn("bc250-office-translation-de-fr", text)
         self.assertIn("max_tokens=2048", text)
-        self.assertIn("think=omitted", text)
+        self.assertEqual(text.count("think=omitted (provider default)"), 4)
+        self.assertIn("num_keep=1024", text)
         self.assertIn("filters=bc250_translation_direction", text)
         self.assertIn("Task and document retrieval", text)
         self.assertIn("Package-owned functions", text)
@@ -400,7 +495,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
     def test_status_rejects_non_object_config_responses(self) -> None:
         endpoints = (
             "/ollama/config",
-            "/api/v1/tasks/config",
+            "/api/v1/system_model/config",
             "/api/v1/retrieval/embedding",
             "/api/v1/retrieval/config",
         )
@@ -456,7 +551,6 @@ class OpenWebUIStatusTests(unittest.TestCase):
             {
                 "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl:latest",
                 "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl:latest",
-                "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest",
                 "prod-translate-gemma4-sub-e4b-17s-q4-k-xl:latest",
                 "prod-qwen35-9b-unsloth-q6-k:latest",
                 "prod-gpt-oss20b-ggml-org-mxfp4:latest",
@@ -465,7 +559,6 @@ class OpenWebUIStatusTests(unittest.TestCase):
         )
         for model_id in (
             "bc250-office-standard",
-            "bc250-office-generalist",
             "bc250-office-translation-de-fr",
             "bc250-office-translation-fr-de",
             "bc250-office-advanced",
@@ -498,14 +591,94 @@ class OpenWebUIStatusTests(unittest.TestCase):
         self.assertEqual(advanced_policy["repeat_penalty"], 1.0)
         self.assertNotIn("keep_alive", models["bc250-office-standard"]["params"])
         self.assertNotIn("keep_alive", models["bc250-office-advanced"]["params"])
-        for model_id in (
-            "bc250-office-standard",
-            "bc250-office-documents",
-            "bc250-office-advanced",
-            "bc250-office-advanced-structured",
-            "bc250-office-deep-reasoning",
+        # DEC-057: the preset starts with the exact Modelfile SYSTEM so Open WebUI always
+        # sends the product prompt; user/folder prompts are added, never substituted.
+        import re
+
+        def modelfile_system(name: str) -> str:
+            text = (ROOT / "models/modelfiles" / f"{name}.Modelfile").read_text(encoding="utf-8")
+            match = re.search(r'^SYSTEM """(.*?)"""\s*$', text, re.DOTALL | re.MULTILINE)
+            assert match, name
+            return match.group(1)
+
+        for model_id, modelfile in (
+            ("bc250-office-standard", "prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl"),
+            ("bc250-office-documents", "prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl"),
+            ("bc250-office-advanced", "prod-qwen35-9b-unsloth-q6-k"),
+            ("bc250-office-advanced-structured", "prod-qwen35-9b-unsloth-q6-k"),
+            ("bc250-office-deep-reasoning", "prod-gpt-oss20b-ggml-org-mxfp4"),
         ):
-            self.assertNotIn("system", models[model_id]["params"])
+            with self.subTest(model_id=model_id):
+                system = models[model_id]["params"]["system"]
+                self.assertTrue(system.startswith(modelfile_system(modelfile) + "\n"))
+                self.assertEqual(system.count(modelfile_system(modelfile)), 1)
+                self.assertIn("{{CURRENT_DATE}}", system)
+                self.assertTrue(system.startswith("You are"), "prompt identity first")
+                first_line = system.split("\n")[0]
+                self.assertRegex(system, r"German[- ].*French")
+                self.assertLess(system.find("German"), system.find("English"), "DE/FR before English")
+                self.assertIn("English", system, first_line)
+        for model_id, model in models.items():
+            with self.subTest(text_only=model_id):
+                self.assertIs(model["meta"]["capabilities"]["vision"], False)
+
+    def test_retired_generalist_is_removed_by_exact_id_only(self) -> None:
+        document = OPENWEBUI.load_models()
+        retired = OPENWEBUI.retired_preset_ids(document)
+        self.assertEqual(retired, ["bc250-office-generalist",
+                                   "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest"])
+        shipped = {model["id"] for model in document["models"]}
+        self.assertTrue(shipped.isdisjoint(retired))
+
+        class Recorder:
+            def __init__(self):
+                self.posts = []
+
+            def post(self, path, payload):
+                self.posts.append((path, payload))
+                return {}
+
+        client = Recorder()
+        presets = {"bc250-office-generalist": {}, "bc250-office-standard": {}, "bc250-office-generalist-copy": {}}
+        bases = {"prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k:latest": {}}
+        self.assertTrue(OPENWEBUI.remove_retired_presets(client, document, presets, bases))
+        self.assertEqual(sorted(payload["id"] for _path, payload in client.posts), sorted(retired))
+        self.assertFalse(OPENWEBUI.remove_retired_presets(Recorder(), document, {"bc250-office-standard": {}}, {}))
+        with self.assertRaisesRegex(OPENWEBUI.ApiError, "overlaps"):
+            OPENWEBUI.retired_preset_ids({"models": [{"id": "x"}], "retired_model_ids": ["x"]})
+        source = (ROOT / "cmd/openwebui/openwebui-setup.py").read_text(encoding="utf-8")
+        self.assertIn('problems.append(f"Retired package model still present: {model_id}")', source)
+
+    def test_text_only_appliance_pins_voice_and_image_features_off(self) -> None:
+        import json
+
+        application = json.loads((ROOT / "config/openwebui/desired-state.json").read_text(encoding="utf-8"))["application"]
+        container = (ROOT / "config/containers/open-webui.container").read_text(encoding="utf-8")
+        for key, env in (
+            ("system_model.voice.prompt.enable", "ENABLE_VOICE_MODE_PROMPT"),
+            ("image_generation.enable", "ENABLE_IMAGE_GENERATION"),
+            ("images.edit.enable", "ENABLE_IMAGE_EDIT"),
+        ):
+            with self.subTest(key=key):
+                self.assertIs(application[key], False)
+                self.assertIn(f"Environment={env}=false\n", container)
+        for env in (
+            "ENABLE_CONTEXT_COMPACTION=false", "ENABLE_NOTES=false", "ENABLE_USER_STATUS=false",
+            "ENABLE_PUBLIC_ACTIVE_USERS_COUNT=false", "ENABLE_EASTER_EGGS=true",
+            "ENABLE_ADMIN_ANALYTICS=false", "DEFAULT_LOCALE=de-DE", "DEFAULT_MODELS=bc250-office-standard",
+            "DEFAULT_PROMPT_SUGGESTIONS=[]", "USER_PERMISSIONS_CHAT_STT=false", "USER_PERMISSIONS_CHAT_TTS=false",
+            "USER_PERMISSIONS_CHAT_CALL=false",
+        ):
+            self.assertIn(f"Environment={env}\n", container)
+        self.assertEqual(application["ui.default_models"], "bc250-office-standard")
+        self.assertEqual(application["ui.prompt_suggestions"], [])
+        recipes = json.loads((ROOT / "examples/openwebui/de-fr-rag-testing-recipes.json").read_text(encoding="utf-8"))
+        for recipe in recipes["recipes"]:
+            self.assertIn("system_prompt", recipe)
+            self.assertNotIn("source_prompt", recipe)
+            self.assertNotIn("CURRENT_SOURCE", recipe["system_prompt"])
+            if recipe["system_prompt"].startswith("Du bist"):
+                self.assertIn("ss statt ß", recipe["system_prompt"], "Swiss spelling is a must for German output")
 
     def test_package_testing_policy_rejects_missing_shared_profile(self) -> None:
         import json
@@ -535,11 +708,16 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "exp-qwen35-9b-llmfan46-heretic-q6-k:latest",
                     "exp-glm-ocr-ggml-q8-0:latest",
                     "exp-index-translate-9b-indexteam-q4-k-m:latest",
+                    "exp-minicpm5-15b-a2.5b-openbmb-q4-k-m:latest",
                 ],
                 "task": ["task-extra:latest"],
             },
         )
         models = {model["id"]: model for model in effective["models"]}
+        mini = models["exp-minicpm5-15b-a2.5b-openbmb-q4-k-m:latest"]
+        self.assertEqual(mini["params"]["max_tokens"], 6144)
+        self.assertTrue(mini["params"]["custom_params"]["think"])
+        self.assertNotIn("max_tokens", mini["params"]["custom_params"])
         xxs = models["exp-qwen38-27b-ista-gsq-rco-iq3-xxs:latest"]
         self.assertFalse(xxs["meta"]["hidden"])
         self.assertTrue(xxs["meta"]["bc250_ordinary_user_visible"])
@@ -557,7 +735,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
         translation = models["exp-index-translate-9b-indexteam-q4-k-m:latest"]
         self.assertFalse(translation["meta"]["capabilities"]["vision"])
         self.assertNotIn("think", translation["params"].get("custom_params", {}))
-        self.assertNotIn("exp-qwen35-9b-llmfan46-heretic-q6-k:latest", models)
+        self.assertEqual(OPENWEBUI.desired_access_grants(models["exp-qwen35-9b-llmfan46-heretic-q6-k:latest"]), [REQUIRED_READ])
         task = models["task-extra:latest"]
         self.assertEqual(task["meta"]["bc250_lane"], "task")
         self.assertFalse(task["meta"]["capabilities"]["builtin_tools"])
@@ -601,6 +779,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             self.assertEqual(
                 model["params"]["custom_params"],
                 {
+                    **({"num_keep": 512} if model is advanced else {}),
                     "think": True,
                     "temperature": 0.7,
                     "top_p": 0.8,
@@ -610,6 +789,17 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "repeat_penalty": 1.0,
                 },
             )
+
+    def test_prefix_retention_is_specific_to_the_office_presets(self) -> None:
+        for row in OPENWEBUI.load_models()["models"]:
+            custom = row["params"].get("custom_params", {})
+            if row["base_model_id"]:
+                expected = 1024 if row["id"] == "bc250-office-documents" else 512
+                self.assertEqual(custom["num_keep"], expected)
+                if "gemma4" in row["base_model_id"]:
+                    self.assertNotIn("think", custom)
+            else:
+                self.assertNotIn("num_keep", custom)
 
     def test_model_request_policy_shape_rejects_misplaced_sampler_params(self) -> None:
         document = OPENWEBUI.load_models()
@@ -675,8 +865,8 @@ class OpenWebUIStatusTests(unittest.TestCase):
         output = io.StringIO()
         with redirect_stdout(output):
             self.assertEqual(OPENWEBUI.status(FakeClient(), True), 0)
-        self.assertIn("curated presets       : 8/8 current", output.getvalue())
-        self.assertIn("base-model overrides  : 7/7 current", output.getvalue())
+        self.assertIn("curated presets       : 7/7 current", output.getvalue())
+        self.assertIn("base-model overrides  : 6/6 current", output.getvalue())
 
     def test_status_detects_missing_base_override_with_correct_terminology(self) -> None:
         responses = status_responses()
@@ -780,7 +970,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             for method, path, payload in client.calls
             if method == "POST" and path == "/api/v1/models/model/access/update"
         ]
-        self.assertEqual(len(updates), 15)
+        self.assertEqual(len(updates), 13)
         standard_update = next(payload for payload in updates if payload["id"] == "bc250-office-standard")
         self.assertIn(unrelated, standard_update["access_grants"])
         self.assertIn(REQUIRED_READ, standard_update["access_grants"])
@@ -933,7 +1123,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Die Regeln sollten beachtet werden."},
-                {"role": "assistant", "content": "Les règles doivent être respectées."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Les règles doivent être respectées."},
             ],
         }
         guarded = asyncio.run(module.Filter().outlet(guarded))
@@ -948,7 +1138,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     + "Die Belegungsvorschriften bei Neuvermietungen sollten beachtet werden.",
                 },
                 {
-                    "role": "assistant",
+                    "role": "assistant", "finish_reason": "stop",
                     "content": "Les règles d'occupation doivent être respectées lors de nouvelles locations.",
                 },
             ],
@@ -964,7 +1154,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Die Regeln sollten beachtet werden."},
-                {"role": "assistant", "content": "Les règles devraient être respectées."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Les règles devraient être respectées."},
             ],
         }
         clean = asyncio.run(module.Filter().outlet(clean))
@@ -996,7 +1186,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "model": model_id,
                     "messages": [
                         {"role": "user", "content": case_wrapper + source},
-                        {"role": "assistant", "content": target},
+                        {"role": "assistant", "finish_reason": "stop", "content": target},
                     ],
                 }
                 guarded_plural = asyncio.run(module.Filter().outlet(plural_case))
@@ -1008,7 +1198,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Die Mieterin muss CHF 1'250.00 bis 2026-10-01 bezahlen."},
-                {"role": "assistant", "content": "La locataire devrait payer CHF 1'250.00 avant le 2026-10-01."},
+                {"role": "assistant", "finish_reason": "stop", "content": "La locataire devrait payer CHF 1'250.00 avant le 2026-10-01."},
             ],
         }
         weakened = asyncio.run(module.Filter().outlet(weakened))
@@ -1018,7 +1208,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Referenz FR-MARKER-8520 gilt ab 2026-10-01."},
-                {"role": "assistant", "content": "La référence est valable dès le 2026-10-01."},
+                {"role": "assistant", "finish_reason": "stop", "content": "La référence est valable dès le 2026-10-01."},
             ],
         }
         missing_identifier = asyncio.run(module.Filter().outlet(missing_identifier))
@@ -1033,7 +1223,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     + "Referenzen INV-4821 und ZH-204; IBAN CH93 0076 2011 6238 5295 7.",
                 },
                 {
-                    "role": "assistant",
+                    "role": "assistant", "finish_reason": "stop",
                     "content": (
                         "Références INV‑4821 et ZH‑204 ; IBAN "
                         "CH93\u00a00076\u202f2011 6238 5295 7."
@@ -1057,7 +1247,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "content": wrapper + "Der Gesamtbetrag beträgt CHF 10 450.00.",
                 },
                 {
-                    "role": "assistant",
+                    "role": "assistant", "finish_reason": "stop",
                     "content": "Le montant total est de 10.450,00 CHF ;",
                 },
             ],
@@ -1076,7 +1266,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "content": wrapper + "Die Sitzung findet am 03.11.2026 statt.",
                 },
                 {
-                    "role": "assistant",
+                    "role": "assistant", "finish_reason": "stop",
                     "content": "La séance aura lieu le 3 novembre 2026.",
                 },
             ],
@@ -1091,7 +1281,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Der Gesamtbetrag beträgt CHF 319.50."},
-                {"role": "assistant", "content": "Le montant total est de 391,50 CHF."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Le montant total est de 391,50 CHF."},
             ],
         }
         wrong_currency = asyncio.run(module.Filter().outlet(wrong_currency))
@@ -1103,7 +1293,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Der Satz beträgt 0.125 %."},
-                {"role": "assistant", "content": "Le taux est de 125 %."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Le taux est de 125 %."},
             ],
         }
         leading_zero_percentage = asyncio.run(
@@ -1117,7 +1307,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Der Betrag beträgt CHF 0.125."},
-                {"role": "assistant", "content": "Le montant est de CHF 125."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Le montant est de CHF 125."},
             ],
         }
         leading_zero_currency = asyncio.run(
@@ -1160,7 +1350,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "model": model_id,
                     "messages": [
                         {"role": "user", "content": module.WRAPPERS[model_id] + source},
-                        {"role": "assistant", "content": target},
+                        {"role": "assistant", "finish_reason": "stop", "content": target},
                     ],
                 }
                 guarded_swap = asyncio.run(module.Filter().outlet(body))
@@ -1173,7 +1363,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-de-fr",
             "messages": [
                 {"role": "user", "content": wrapper + "Die Mieterin darf den Raum nutzen."},
-                {"role": "assistant", "content": "La locataire doit utiliser la pièce."},
+                {"role": "assistant", "finish_reason": "stop", "content": "La locataire doit utiliser la pièce."},
             ],
         }
         permission_strengthened = asyncio.run(
@@ -1186,7 +1376,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-fr-de",
             "messages": [
                 {"role": "user", "content": fr_wrapper + "La locataire doit payer le dépôt."},
-                {"role": "assistant", "content": "Die Mieterin darf die Kaution bezahlen."},
+                {"role": "assistant", "finish_reason": "stop", "content": "Die Mieterin darf die Kaution bezahlen."},
             ],
         }
         obligation_weakened = asyncio.run(module.Filter().outlet(obligation_weakened))
@@ -1213,12 +1403,13 @@ class OpenWebUIStatusTests(unittest.TestCase):
             "model": "bc250-office-translation-fr-de",
             "messages": [
                 {"role": "user", "content": fr_wrapper + exact_fr_permission_source},
-                {"role": "assistant", "content": exact_de_permission_target},
+                {"role": "assistant", "finish_reason": "stop", "content": exact_de_permission_target},
             ],
         }
         faithful_permission = asyncio.run(module.Filter().outlet(faithful_permission))
         self.assertEqual(
-            faithful_permission["messages"][-1]["content"], exact_de_permission_target
+            faithful_permission["messages"][-1]["content"],
+            exact_de_permission_target.replace("ß", "ss"),  # DEC-059 Swiss spelling for German output
         )
 
         lost_prohibition = {
@@ -1229,7 +1420,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                     "content": fr_wrapper + "Ils ne peuvent pas modifier l'identifiant AX-88-P.",
                 },
                 {
-                    "role": "assistant",
+                    "role": "assistant", "finish_reason": "stop",
                     "content": "Sie können die Kennung AX-88-P ändern.",
                 },
             ],
@@ -1336,7 +1527,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                             "model": model_id,
                             "messages": [
                                 {"role": "user", "content": module.WRAPPERS[model_id] + source},
-                                {"role": "assistant", "content": target},
+                                {"role": "assistant", "finish_reason": "stop", "content": target},
                             ],
                         }
                     )
@@ -1345,7 +1536,7 @@ class OpenWebUIStatusTests(unittest.TestCase):
                 self.assertIn(reason, guarded["messages"][-1]["content"])
 
     def test_deep_residency_filter_evicts_and_verifies_competing_lanes(self) -> None:
-        with mock.patch.object(DEEP, "_resident_models", side_effect=[["embed-model"], [], ["task-model"], []]), \
+        with mock.patch.object(DEEP, "_resident_models", side_effect=[["embed-model"], [], ["task-model"], [], []]), \
              mock.patch.object(DEEP, "_unload_embedding") as unload_embedding, \
              mock.patch.object(DEEP, "_unload_task") as unload_task:
             DEEP.ensure_competing_lanes_clear()
@@ -1354,8 +1545,37 @@ class OpenWebUIStatusTests(unittest.TestCase):
         self.assertEqual(DEEP.EMBED_URL, "http://host.containers.internal:11437")
         self.assertEqual(DEEP.TASK_URL, "http://host.containers.internal:11435")
 
+    def test_deep_residency_filter_waits_for_running_title_requests(self) -> None:
+        # Ollama lists a busy model until its current request ends.
+        with (
+            mock.patch.object(DEEP, "_resident_models",
+                              side_effect=[[], [], ["task-model"], ["task-model"], ["task-model"], [], []]),
+            mock.patch.object(DEEP, "_unload_task") as unload_task,
+            mock.patch.object(DEEP.time, "sleep") as pause,
+        ):
+            DEEP.ensure_competing_lanes_clear()
+        unload_task.assert_called_once_with("task-model")
+        self.assertEqual(pause.call_count, 2)
+
+    def test_deep_waits_for_embedding_then_stops_at_task_deadline(self):
+        with (
+            mock.patch.object(DEEP, "_resident_models",
+                              side_effect=[["embed"], ["embed"], [], ["task"], ["task"], ["task"]]) as check,
+            mock.patch.object(DEEP, "_unload_embedding") as embed,
+            mock.patch.object(DEEP, "_unload_task") as task,
+            mock.patch.object(DEEP.time, "monotonic", side_effect=[0, 0, 0.25, 1, 1, 1, 20.75, 20.875, 21]),
+            mock.patch.object(DEEP.time, "sleep") as pause,
+            self.assertRaisesRegex(RuntimeError, "task residency.*erneut senden.*renvoyer"),
+        ):
+            DEEP.ensure_competing_lanes_clear()
+        embed.assert_called_once_with("embed")
+        task.assert_called_once_with("task")
+        self.assertEqual(pause.call_args_list, [mock.call(0.25), mock.call(0.25), mock.call(0.125)])
+        check.assert_called_with(DEEP.TASK_URL, timeout=0.25)
+
     def test_deep_residency_filter_fails_closed_when_eviction_cannot_be_verified(self) -> None:
         with (
+            mock.patch.object(DEEP.time, "monotonic", side_effect=[0, 20]),
             mock.patch.object(DEEP, "_resident_models", side_effect=[["embed-model"], ["embed-model"]]),
             mock.patch.object(DEEP, "_unload_embedding"),
             self.assertRaisesRegex(RuntimeError, "embedding residency could not be cleared"),
@@ -1467,13 +1687,381 @@ class OpenWebUIStatusTests(unittest.TestCase):
 
     def test_package_function_manifest_loads_non_global_active_filter(self) -> None:
         functions = OPENWEBUI.load_functions()
-        self.assertEqual(len(functions), 2)
+        self.assertEqual(len(functions), 3)
         by_id = {function["id"]: function for function in functions}
-        self.assertEqual(set(by_id), {"bc250_translation_direction", "bc250_deep_residency"})
+        self.assertEqual(set(by_id), {"bc250_translation_direction", "bc250_deep_residency", "bc250_office_quality"})
         for function in by_id.values():
             self.assertTrue(function["is_active"])
             self.assertFalse(function["is_global"])
             self.assertIn("class Filter", function["content"])
+
+
+class OfficePipelineTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import runpy
+        root = ROOT / "config/openwebui/functions"
+        cls.tr = runpy.run_path(str(root / "bc250_translation_direction.py"))
+        cls.office = runpy.run_path(str(root / "bc250_office_quality.py"))
+        cls.models = {m["id"]: m for m in desired_models()}
+
+    def finalize(self, source, answer, reason="stop", reverse=False, display=None, tokens=32):
+        role = self.tr["FR_DE_MODEL" if reverse else "DE_FR_MODEL"]
+        msg = {"id": "r", "role": "assistant", "content": answer, "finish_reason": reason,
+               "usage": {"completion_tokens": tokens},
+               "output": [{"type": "message", "content": [
+                   {"type": "output_text", "text": answer if display is None else display}]}]}
+        body = {"model": role, "id": "r", "messages": [{"role": "user", "content": source}, msg]}
+        result = asyncio.run(self.tr["Filter"]().outlet(body))["messages"][-1]
+        self.assertEqual(self.tr["_display_text"](result), result["content"])
+        return result["content"]
+
+    def test_translation_replaces_display_text_and_handles_exhaustion(self):
+        for reason in ("length", None, "max_tokens", "cancelled", "error"):
+            self.assertIn("Translation withheld", self.finalize("Guten Tag", "Bonjour", reason))
+        self.assertIn("Translation withheld", self.finalize("Guten Tag", "Bonjour", tokens=2048))
+        self.assertIn("Translation withheld", self.finalize("Guten Tag", "Bonjour", display="CHF 500"))
+        self.assertIn("Translation withheld", self.finalize("CHF 125", "CHF 152"))
+        self.assertEqual(self.finalize("Salutations", "Grüße", reverse=True), "Grüsse")
+
+    def test_translation_extra_amounts_swaps_and_equivalent_currency(self):
+        for source, target in [
+            ("Am Montag.", "Lundi. Frais CHF 500."),
+            ("CHF 125", "125 CHF et 125 CHF"),
+            ("CHF 200 für Anna und CHF 300 für Ben", "CHF 300 pour Anna et CHF 200 pour Ben"),
+            ("Anna: 200 CHF, Ben: 300 CHF", "Anna: 300 CHF, Ben: 200 CHF"),
+            ("Der Rabatt beträgt 10 %.", "La remise est de 10 % et les frais de 5 %."),
+        ]:
+            with self.subTest(target=target):
+                self.assertIn("Translation withheld", self.finalize(source, target))
+        ok = "300 CHF pour Ben et 200 CHF pour Anna"
+        self.assertEqual(self.finalize("CHF 200 für Anna und CHF 300 für Ben", ok), ok)
+
+    def test_translation_latest_only_explicit_cap(self):
+        for role in self.tr["WRAPPERS"]:
+            model = self.models[role]
+            self.assertFalse(model["params"]["stream_response"])
+            self.assertFalse(model["meta"]["capabilities"]["file_upload"])
+            def inlet(content, role=role):
+                body = {"model": role, "messages": [{"role": "system", "content": "system"},
+                        {"role": "user", "content": "old"}, {"role": "assistant", "content": "old"},
+                        {"role": "user", "content": content}]}
+                return asyncio.run(self.tr["Filter"]().inlet(body))["messages"]
+            messages = inlet("a" * 4500)
+            self.assertEqual([m["role"] for m in messages], ["system", "user"])
+            self.assertNotIn("old", messages[-1]["content"])
+            for bad in ("", "a" * 4501, "é" * 3001):
+                with self.assertRaises(ValueError):
+                    inlet(bad)
+
+    def test_documents_leaves_preprocessed_history_untouched(self):
+        role = "bc250-office-documents"
+        self.assertNotIn("bc250_office_quality", self.models[role]["meta"].get("filterIds", []))
+        self.assertFalse(hasattr(self.office["Filter"](), "inlet"))
+        body = {"model": role, "messages": [{"role": "user", "content": "Welche Spesen?"},
+                {"role": "user", "content": "Und dort?"}], "files": [{"id": "current"}]}
+        self.assertEqual(asyncio.run(self.office["Filter"]().outlet(copy.deepcopy(body))), body)
+
+    def test_translation_spelled_units_and_ranges(self):
+        for source, target in [
+            ("Fr. 1'500.–", "1500 CHF"), ("500 Franken", "500 CHF"),
+            ("200 Euro", "200 €"), ("5 Prozent", "5 %"),
+            ("5 bis 10 %", "5 % à 10 %"), ("CHF 100 bis 200", "CHF 100 à CHF 200"),
+            ("300 francs", "CHF 300"), ("fr. 1500.–", "CHF 1500.–"), ("3 pour cent", "3 %"),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.finalize(source, target, reverse=source in
+                                 ("300 francs", "fr. 1500.–", "3 pour cent")), target)
+        for source, target in [
+            ("1500 Schweizer Franken", "CHF 1500"), ("SFr. 500", "CHF 500"), ("500 Fr", "500 CHF"),
+            ("Zwischen 5 und 10 %", "Entre 5 % et 10 %"),
+            ("Zwischen CHF 100 und 200", "Entre CHF 100 et CHF 200"),
+            ("Eine 5-prozentige Erhöhung", "Une augmentation de 5 %"),
+            ("Termin am Fr. 12. März 2027", "Rendez-vous le ven. 12 mars 2027"),
+            ("Fr. 12. Mrz. 2027, Fr. 12.50", "Ven. 12 mars 2027, CHF 12.50"),
+            ("Fr. 12.03.2027", "Vendredi 12 mars 2027"),
+            ("5‑prozentige Erhöhung", "augmentation de 5 %"),
+            ("Zwischen 100 und 200 Franken", "Entre CHF 100 et CHF 200"),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.finalize(source, target), target)
+        for source, target in [("Entre 5 et 10 pour cent", "Zwischen 5 % und 10 %"),
+                               ("1500 francs suisses", "1500 Schweizer Franken")]:
+            self.assertEqual(self.finalize(source, target, reverse=True), target)
+        for source, target in [("Zwischen 5 und 10 %", "Entre 5 % et 100 %"),
+                               ("Eine 5-prozentige Erhöhung", "Une augmentation de 50 %"),
+                               ("Fr. 12. März 2027", "Vendredi 13 mars 2027"),
+                               ("Fr. 12.50", "CHF 1250"),
+                               ("1500 Schweizer Franken", "CHF 15'000")]:
+            self.assertIn("Translation withheld", self.finalize(source, target))
+        for source, target in [("5 Prozent", "5 % et 5 %"), ("300 francs", "300 EUR"),
+                               ("5 bis 10 %", "5 % à 100 %"), ("5 Tage", "5 CHF"),
+                               ("CHF 100 bis 200 EUR", "CHF 100 à CHF 200"),
+                               ("Anna: 200 Franken, Ben: 300 Franken", "Anna: 300 CHF, Ben: 200 CHF")]:
+            self.assertIn("Translation withheld", self.finalize(source, target))
+
+    def test_currency_magnitude_stays_with_each_recipient(self):
+        for source, target in [
+            ("CHF 2 Mio.", "2 millions CHF"),
+            ("2,5 Millionen Schweizer Franken", "2,5 millions de francs suisses"),
+            ("EUR 1 Mrd.", "1 milliard d’euros"),
+            ("Anna: CHF 2 Mio., Ben: CHF 2", "Anna: 2 millions CHF, Ben: 2 CHF"),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.finalize(source, target), target)
+                self.assertEqual(self.finalize(target, source, reverse=True), source)
+        for source, target in [
+            ("CHF 2 Mio.", "CHF 2"), ("CHF 2", "2 millions CHF"),
+            ("CHF 2 Mio.", "2 milliards CHF"), ("2 Milliarden Franken", "2 millions de francs"),
+            ("Anna: CHF 2 Mio., Ben: CHF 2", "Anna: 2 CHF, Ben: 2 millions CHF"),
+        ]:
+            with self.subTest(source=source):
+                self.assertIn("Translation withheld", self.finalize(source, target))
+
+    def test_every_change_of_modality_is_withheld_without_failing(self):
+        reason = self.tr["_modality_change_reason"]
+        kinds = ("recommendation", "recommendation-negated", "obligation", "no-obligation", "permission", "prohibition")
+        for before in kinds:
+            for after in kinds:
+                if before != after:
+                    self.assertTrue(reason((before,), (after,), self.tr["DE_FR_MODEL"]))
+        for source, target, reverse in [
+            ("Sie müssen die Rechnung bezahlen.", "Vous ne devez pas payer la facture.", False),
+            ("Sie können Einsprache erheben.", "Vous ne pouvez pas faire opposition.", False),
+            ("Sie dürfen keine Haustiere halten.", "Vous pouvez avoir des animaux.", False),
+            ("Wir bitten zu beachten, dass Tiere nicht gehalten werden dürfen.",
+             "Veuillez noter que les animaux peuvent être détenus.", False),
+            ("Sie müssen keine Unterlagen einreichen.", "Vous devez remettre des documents.", False),
+            ("Les animaux ne sont pas autorisés.", "Haustiere sind erlaubt.", True),
+            ("Personne ne peut entrer.", "Man darf eintreten.", True),
+        ]:
+            with self.subTest(source=source):
+                self.assertIn("Translation withheld", self.finalize(source, target, reverse=reverse))
+        for source, target, reverse in [
+            ("Sie dürfen keine Haustiere halten.", "Vous ne pouvez pas avoir d'animaux.", False),
+            ("Sie müssen keine Unterlagen einreichen und können sich direkt anmelden.",
+             "Vous n'avez pas à remettre de documents et pouvez vous inscrire directement.", False),
+            ("Niemand darf den Raum betreten.", "Personne ne peut entrer dans la pièce.", False),
+            ("Les animaux ne sont pas autorisés.", "Haustiere sind nicht erlaubt.", True),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.finalize(source, target, reverse=reverse), target)
+
+    def test_office_intro_preserves_later_obligations(self):
+        intro = "Wir haben Ihnen Folgendes mitzuteilen"
+        translation = "Nous vous communiquons ce qui suit"
+        self.assertEqual(self.finalize(intro, translation), translation)
+        source = intro + ": Sie müssen bezahlen."
+        answer = translation + " : vous devez payer."
+        self.assertEqual(self.finalize(source, answer), answer)
+        for original, wrong in [
+            (source, translation + " : vous pouvez payer."),
+            ("Der Mieter hat den Umzug mitzuteilen.", "Le locataire peut annoncer le déménagement."),
+            ("Die Tür ist gut zu verschliessen.", "La porte peut être bien fermée."),
+        ]:
+            with self.subTest(original=original):
+                self.assertIn("Translation withheld", self.finalize(original, wrong))
+
+    def test_office_forms_without_modal_verbs(self):
+        for source, target, reverse in [
+            ("Die Miete ist im Voraus zu bezahlen. Sie können einen Dauerauftrag einrichten.",
+             "Le loyer doit être payé à l'avance. Vous pouvez établir un ordre permanent.", False),
+            ("Die Anmeldung ist bis 15. März 2027 einzureichen. Das Formular darf nicht verändert werden.",
+             "L'inscription doit être déposée d'ici au 15 mars 2027. Le formulaire ne doit pas être modifié.", False),
+            ("Der Mieter hat Schäden zu melden. Er muss den Zutritt gewähren.",
+             "Le locataire doit signaler les dommages. Il doit permettre l'accès.", False),
+            ("Leider können wir dem Antrag nicht entsprechen. Sie können Einsprache erheben.",
+             "Nous ne pouvons malheureusement pas donner suite à la demande. Vous pouvez faire opposition.", False),
+            ("La demande doit être déposée par écrit.", "Das Gesuch ist schriftlich einzureichen.", True),
+            ("Il est interdit de fumer. Les fenêtres doivent rester fermées.",
+             "Rauchen ist untersagt. Die Fenster sind geschlossen zu halten.", True),
+            ("Die Firma hat die Umzugskosten übernommen.",
+             "L'entreprise a pris en charge les frais de déménagement.", False),
+            ("Wir haben Ihre Einzugsdaten erhalten.", "Nous avons reçu vos dates d'emménagement.", False),
+            ("Der Mieter hat die Umzugskosten zu tragen.",
+             "Le locataire doit prendre en charge les frais de déménagement.", False),
+            ("Le bureau est facile à trouver.", "Das Büro ist leicht zu finden.", True),
+            ("Das Büro ist leicht zu finden.", "Le bureau est facile à trouver.", False),
+            ("Das Büro ist gut zu erreichen.", "Le bureau est facile d'accès.", False),
+        ]:
+            with self.subTest(source=source):
+                self.assertEqual(self.finalize(source, target, reverse=reverse), target)
+        for source, target, reverse in [
+            ("Die Rechnung ist bis 31. Januar 2027 zu bezahlen.",
+             "La facture ne doit pas être payée d'ici au 31 janvier 2027.", False),
+            ("Die Mieter haben die Regeln einzuhalten. Sie können den Keller nutzen.",
+             "Les locataires devraient respecter les règles. Ils peuvent utiliser la cave.", False),
+            ("Das Untervermieten ist untersagt. Sie müssen sich melden.",
+             "La sous-location est autorisée. Vous devez vous annoncer.", False),
+            ("La demande doit être déposée par écrit.", "Das Gesuch ist nicht schriftlich einzureichen.", True),
+            ("La demande doit être déposée. Vous pouvez venir.", "Das Gesuch kann eingereicht werden. Sie können kommen.", True),
+            ("Der Mieter hat die Umzugskosten zu tragen.",
+             "Le locataire peut prendre en charge les frais de déménagement.", False),
+        ]:
+            with self.subTest(source=source):
+                self.assertIn("Translation withheld", self.finalize(source, target, reverse=reverse))
+
+    def test_translation_outlet_modality_matrix_in_both_directions(self):
+        german = ("Sie sollten zahlen.", "Sie sollten nicht zahlen.", "Sie müssen zahlen.",
+                  "Sie müssen nicht zahlen.", "Sie dürfen zahlen.", "Sie dürfen nicht zahlen.")
+        french = ("Vous devriez payer.", "Vous ne devriez pas payer.", "Vous devez payer.",
+                  "Vous n’êtes pas obligé de payer.", "Vous pouvez payer.", "Vous ne devez pas payer.")
+        for i, de in enumerate(german):
+            for j, fr in enumerate(french):
+                with self.subTest(de=de, fr=fr):
+                    self.assertEqual("Translation withheld" in self.finalize(de, fr), i != j)
+                    self.assertEqual("Translation withheld" in self.finalize(fr, de, reverse=True), i != j)
+
+    def test_phrases_preserve_negation_and_duties_in_both_directions(self):
+        for de, fr in [
+            ("Die Miete ist zu bezahlen.", "Le loyer peut être payé."),
+            ("Zutritt ist nicht gestattet.", "L'accès est permis."),
+            ("Rauchen ist nicht verboten.", "Il est interdit de fumer."),
+            ("Sie müssen zahlen.", "Vous n'avez pas à payer."),
+            ("Niemand darf eintreten.", "Vous pouvez entrer."),
+            ("Sie dürfen nicht rauchen.", "Il n’est pas interdit de fumer."),
+            ("Das Formular ist abzugeben. Sie können bleiben.", "Vous pouvez rester."),
+            ("Sie dürfen keine Tiere halten.", "Les animaux sont autorisés."),
+        ]:
+            with self.subTest(de=de, fr=fr):
+                self.assertIn("Translation withheld", self.finalize(de, fr))
+                self.assertIn("Translation withheld", self.finalize(fr, de, reverse=True))
+        for de, fr in [
+            ("Der Zutritt ist nicht gestattet.", "L’accès n’est pas permis."),
+            ("Das ist nicht verboten.", "Ce n'est pas interdit."),
+            ("Sie sind verpflichtet zu zahlen.", "Vous devez payer."),
+            ("Sie haben das Recht zu kündigen.", "Vous pouvez résilier."),
+            ("Sie müssen nicht bezahlen.", "Il n’est pas nécessaire de payer."),
+            ("Sie müssen zahlen und dürfen bleiben.", "Vous devez payer et pouvez rester."),
+            ("Sie dürfen keine Tiere halten und müssen zahlen.", "Vous ne pouvez pas avoir d’animaux et devez payer."),
+        ]:
+            with self.subTest(de=de, fr=fr):
+                self.assertEqual(self.finalize(de, fr), fr)
+                self.assertEqual(self.finalize(fr, de, reverse=True), de)
+
+    def test_unexpected_outlet_data_cannot_leave_unchecked_display_text(self):
+        with self.assertLogs(level="ERROR") as logged:
+            result = self.finalize("Quelle", "private text", display={"invalid": "private text"})
+        self.assertIn("integrity check failed", result)
+        self.assertNotIn("private text", result)
+        self.assertNotIn("private text", str(logged.output))
+
+    def test_failed_translation_check_withholds_the_text(self):
+        outlet = self.tr["Filter"].outlet
+        with mock.patch.dict(outlet.__globals__, {"translation_integrity_error": mock.Mock(side_effect=RecursionError)}), \
+             self.assertLogs(level="ERROR"):
+            self.assertIn("integrity check failed", self.finalize("Guten Tag", "Bonjour"))
+
+    def test_advanced_completion_guard_keeps_valid_output(self):
+        for role in self.office["ADVANCED"]:
+            self.assertEqual(self.models[role]["meta"]["filterIds"], ["bc250_office_quality"])
+            for text, reason, tokens, warn in [("{}", "stop", 8, False), ("", "stop", 0, True),
+                                               ("{", "length", 12, True), ("{", "stop", 6144, True)]:
+                msg = {"role": "assistant", "content": text, "finish_reason": reason,
+                       "usage": {"completion_tokens": tokens}}
+                result = asyncio.run(self.office["Filter"]().outlet({"model": role, "messages": [msg]}))
+                self.assertEqual(result["messages"][0]["content"], self.office["WARNING"] if warn else text)
+        self.assertIn("schema exactly", self.models["bc250-office-advanced-structured"]["params"]["system"])
+
+    def test_deep_defers_if_retrieval_restarts_during_admission(self):
+        with (
+            mock.patch.object(DEEP, "_resident_models", side_effect=[[], [], [], [], ["jina"]]),
+            self.assertRaisesRegex(RuntimeError, "retrieval resumed"),
+        ):
+            DEEP.ensure_competing_lanes_clear()
+
+    def test_deep_measures_attachments_before_eviction(self):
+        role = "bc250-office-deep-reasoning"
+        def files(count):
+            return [{"id": str(i), "type": "file"} for i in range(count)]
+        with (
+            mock.patch.object(DEEP.asyncio, "to_thread", new_callable=mock.AsyncMock) as worker,
+            mock.patch.object(DEEP, "_attached_text", new_callable=mock.AsyncMock) as text,
+        ):
+            for count, content in [(4, "short"), (1, "x" * 30_001), (3, "x" * 10_001), (1, None)]:
+                text.return_value = content
+                with self.subTest(count=count), self.assertRaisesRegex(ValueError, "30 000"):
+                    asyncio.run(DEEP.Filter().inlet({"model": role, "files": files(count)}))
+            worker.assert_not_awaited()
+            # The same upload can appear in the body and in the metadata. It counts once.
+            text.return_value = "x" * 10_000
+            body = asyncio.run(DEEP.Filter().inlet({"model": role, "files": files(3)}, {"files": files(3)}))
+            self.assertEqual([item["context"] for item in body["files"]], ["full"] * 3)
+            worker.assert_awaited_once_with(DEEP.ensure_competing_lanes_clear)
+
+    def test_deep_reads_stored_text_and_not_the_browser_copy(self):
+        stored = mock.Mock(user_id="owner", data={"content": "stored text"})
+        module = mock.Mock(Files=mock.Mock(get_file_by_id=mock.AsyncMock(return_value=stored)))
+        with mock.patch.dict(sys.modules, {"open_webui": mock.Mock(), "open_webui.models": mock.Mock(),
+                                           "open_webui.models.files": module}):
+            item = {"id": "f", "type": "file", "file": {"data": {"content": "x"}}}
+            owner = {"id": "owner"}
+            self.assertEqual(asyncio.run(DEEP._attached_text(item, owner)), "stored text")
+            self.assertIsNone(asyncio.run(DEEP._attached_text(item)))
+            body = {"files": [item, {**item, "name": "other"}]}
+            asyncio.run(DEEP._prepare_files(body, {}, owner))
+            self.assertEqual(body["files"], [{"type": "file", "id": "f", "context": "full"}])
+            stored.data["content"] = "x" * 30_001
+            with self.assertRaisesRegex(ValueError, "30 000"):
+                asyncio.run(DEEP._prepare_files(body, {}, owner))
+        pasted = {"type": "text", "file": {"data": {"content": "pasted"}}}
+        self.assertEqual(asyncio.run(DEEP._attached_text(pasted)), "pasted")
+        self.assertIsNone(asyncio.run(DEEP._attached_text({"type": "text"})))
+        # Open WebUI 0.14.3 sends this shape from a temporary chat.
+        temporary = {"type": "text", "id": "t", "file": "", "collection_name": "", "content": "temporary"}
+        self.assertEqual(asyncio.run(DEEP._attached_text(temporary)), "temporary")
+        body = {"files": [temporary]}
+        asyncio.run(DEEP._prepare_files(body, {}, None))
+        self.assertEqual((body["files"][0]["context"], body["files"][0]["content"]), ("full", "temporary"))
+        with self.assertRaisesRegex(ValueError, "30 000"):
+            asyncio.run(DEEP._prepare_files(body, {"files": [temporary | {"content": "different"}]}, None))
+        for refused in (
+            temporary | {"content": "x" * 30_001},
+            temporary | {"collection_name": "web-search"},
+            temporary | {"file": {"data": {}}},
+        ):
+            with self.assertRaisesRegex(ValueError, "30 000"):
+                asyncio.run(DEEP._prepare_files({"files": [refused]}, {}, None))
+
+    def test_deep_checks_file_access_and_rejects_conflicting_inline_copies(self):
+        reader = mock.Mock(id="reader")
+        check = mock.AsyncMock(return_value=False)
+        stored = mock.Mock(user_id="owner", data={"content": "shared"})
+        modules = {
+            "open_webui.models.files": mock.Mock(Files=mock.Mock(get_file_by_id=mock.AsyncMock(return_value=stored))),
+            "open_webui.models.users": mock.Mock(Users=mock.Mock(get_user_by_id=mock.AsyncMock(return_value=reader))),
+            "open_webui.utils.access_control.files": mock.Mock(has_access_to_file=check),
+        }
+        request = {"model": "bc250-office-deep-reasoning", "files": [{"type": "file", "id": "shared-id"}]}
+        with (
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(DEEP.asyncio, "to_thread", new_callable=mock.AsyncMock) as worker,
+        ):
+            with self.assertRaisesRegex(ValueError, "Documents"):
+                asyncio.run(DEEP.Filter().inlet(request, __user__={"id": "reader"}))
+            worker.assert_not_awaited()
+            check.assert_awaited_once_with("shared-id", "read", reader)
+            check.return_value = True
+            asyncio.run(DEEP.Filter().inlet(request, __user__={"id": "reader"}))
+            worker.assert_awaited_once()
+        copies = [{"type": "text", "id": "t", "file": {"data": {"content": c}}} for c in ("x" * 30_001, "x")]
+        with self.assertRaisesRegex(ValueError, "Documents"):
+            asyncio.run(DEEP._prepare_files({"files": copies}, {}, None))
+
+    def test_deep_offloads_admission_and_defers_indexed_requests(self):
+        role = "bc250-office-deep-reasoning"
+        self.assertEqual(self.models[role]["params"]["custom_params"]["think"], "medium")
+        with mock.patch.object(DEEP.asyncio, "to_thread", new_callable=mock.AsyncMock) as worker:
+            with self.assertRaisesRegex(ValueError, "Documents"):
+                asyncio.run(DEEP.Filter().inlet({"model": role}, {"files": [{"type": "collection"}]}))
+            worker.assert_not_awaited()
+            asyncio.run(DEEP.Filter().inlet({"model": role}))
+            worker.assert_awaited_once_with(DEEP.ensure_competing_lanes_clear)
+        with (
+            mock.patch.object(DEEP, "_json_call", return_value={"models": [{}]}),
+            self.assertRaises(RuntimeError),
+        ):
+            DEEP.ensure_competing_lanes_clear()
 
 
 if __name__ == "__main__":
