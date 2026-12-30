@@ -132,7 +132,9 @@ path and agree with the metadata filename. Experimental vision/OCR definitions h
 Ollama manage a vision model and its paired projector directly. Remote FROM is
 rejected outside `experiments`. Every template requires exactly one
 `PARAMETER num_gpu 99`; chat/vision templates also require exactly one
-`PARAMETER num_keep 256`.
+`PARAMETER num_keep 256`. This is the raw registration default. Open WebUI
+Office presets override it per request with 1024 for Documents and 512 for
+the other roles.
 
 Invalid metadata, names, prefixes, paths or duplicate required parameters fail
 before download. Operator files live in `/etc/bc250-llm-server/models.d/`; that directory is

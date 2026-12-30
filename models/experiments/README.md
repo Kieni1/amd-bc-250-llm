@@ -22,9 +22,8 @@ archive and is not installed, discovered or extended automatically. In particula
 `exp-qwen38-4b-empero-q6-k` general comparison are both retired now, but for different recorded
 reasons. The remaining compact general wildcard is official Spark-X2.6. LFM3 is now a dedicated task-lane challenger; Qwen3.5 4B and Granite are retired from current experiments.
 
-For the current 10-model shortlist and exact role-specific DEVICE funnel, see the
-2026-11-05 OPEN WIP section of `MODELS.md`. Both Heretic models are admin-only; the
-Index-Translate 2B comparison is conditional on a 9B win.
+See the active experiment catalog in `MODELS.md`. Both Heretic models are visible
+during development. Index-Translate 2B remains conditional on a 9B win.
 
 For new comparisons, use the current scripts documented in
 `docs/QUALITY-CHECKS.md`. Installation success is never promotion evidence: compare
