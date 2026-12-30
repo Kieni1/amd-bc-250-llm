@@ -1,0 +1,11 @@
+# BC250 category: experiments
+# Ollama model: exp-minicpm5-15b-a2.5b-openbmb-q4-k-m
+# Acquisition/capability metadata: models/model-catalog.json
+FROM __BC250_SOURCE__
+PARAMETER num_gpu 99
+PARAMETER num_keep 256
+PARAMETER num_ctx 8192
+PARAMETER num_predict 6144
+PARAMETER temperature 1.0
+PARAMETER top_p 0.95
+PARAMETER min_p 0.0
