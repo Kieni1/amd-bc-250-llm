@@ -1,6 +1,6 @@
 # RPM packaging and release maintenance
 
-> **2026-11-09 SOURCE candidate:** `0.20.0-6` pins Ollama 0.40.15, Open WebUI 0.13.3 and governor v0.4.15 with its udev alias/rule. It includes opt-in private DE/FR RAG testing recipes, not new production roles. Full GitHub/Fedora BUILD and exact-RPM DEVICE qualification remain required.
+> Development candidate `bc250-llm-server-0.21.0-1` follows the installed `0.20.0-7`. Formal acceptance of that build was skipped. The last accepted package is `0.20.0-6`.
 
 
 This is maintainer documentation. **GitHub is the authoritative RPM/package build
@@ -12,7 +12,7 @@ qualification belongs on the real BC-250.
 
 | File | Purpose |
 |---|---|
-| `bc250-llm-server.spec` | Fedora 44 RPM recipe and scriptlets |
+| `bc250-llm-server.spec` | Fedora 45 RPM recipe and scriptlets |
 | `install-manifest.tsv` | Binary-payload paths, modes and ownership |
 | `upstreams.toml` | Pinned third-party revisions and archive names |
 | `bc250` | Canonical multicall dispatcher for the public command surface |
@@ -32,11 +32,15 @@ instead of creating a general packaging language.
 
 ## RPM version and release naming
 
-Use normal RPM `Version` / `Release` identity. Product milestones advance `Version`; each new product version starts at `Release: 1`. Packaging-only rebuilds/fixes increment `Release` (`0.20.0-2`, `0.20.0-3`), product bugfixes increment the patch version (`0.20.1-1`), and later feature milestones increment the minor version (`0.21.0-1`). Do not move backward in RPM version ordering and do not introduce an `Epoch` merely to rename pre-1.0 milestones. Exact `0.20.0-3` is the latest DEVICE-accepted predecessor. The repository release identity is `0.20.0-6` (SOURCE candidate; BUILD and DEVICE pending); `0.20.0-5` remains a separately finalized, provisionally tested installed predecessor and the earlier `0.20.0-4` SOURCE remains historical. Update spec, `release-contract.json`, `WORKBENCH-STATE.json`, guidance and evidence identity together only during governed release preparation. Never publish different bytes under an existing NVR.
+Use `MAJOR.MINOR.PATCH` in `VERSION` and the spec. Start each new version at
+`Release: 1%{?dist}`. A packaging rebuild of this candidate becomes `0.21.0-2`,
+a product fix becomes `0.21.1-1`, and the next feature milestone becomes `0.22.0-1`.
+Keep the spec changelog, release contract, workbench and operator guidance aligned.
+Never reuse a built NVR for changed source.
 
-## Validation and build boundary
+## Build authority
 
-The primary release build runs through the Fedora 44 GitHub Actions workflow and its
+The primary release build runs through the Fedora 45 GitHub Actions workflow and its
 `make release-gate`. Local Fedora execution through `scripts/ci-local.sh` reproduces the
 same gate but is backup/debug evidence only; it does not silently become release authority.
 `make validate` runs current guidance/scope checks plus the complete repository regression suite and can be run wherever its required tools are present. A successful source edit must not be reported as an RPM build unless the Fedora gate actually ran. GitHub runs Ruff and ShellCheck as blocking pre-build checks and configured `rpmlint` as a blocking post-build package check, so predictable source/package defects do not consume another authoritative RPM iteration. Repository modules not already covered by the blocking preflight/package gates run afterward as additional advisory quality evidence under the same unprivileged builder account; those tests must sandbox package runtime/cache paths and must not rely on the runner UID. `make validate` remains the complete standalone repository suite. `rpmlint` uses `packaging/rpmlint.toml`, which filters only documented appliance policy choices and known false positives.
@@ -81,7 +85,7 @@ Useful maintainer targets are:
 ```bash
 make validate
 make release-gate   # authoritative when executed by the selected GitHub Actions run
-./scripts/ci-local.sh  # backup/reproduction of the same Fedora 44 gate
+./scripts/ci-local.sh  # backup/reproduction of the same Fedora 45 gate
 make sources
 make sources-check
 make clean          # remove build output; retain source cache
@@ -128,8 +132,7 @@ rebuild artifact.
 
 ## Release checklist
 
-- For an ordinary package revision keep `VERSION`/spec `Version` stable and increment
-  spec `Release`; change `VERSION` only for a real package-version reason.
+- Increment `Release` for packaging changes. Reset it to 1 when `Version` changes.
 - Keep the top spec changelog entry aligned with the resulting Version-Release.
 - Review pinned revisions, licenses, source-RPM contents and the binary payload.
 - Run only checks available in the editing environment and report them exactly.

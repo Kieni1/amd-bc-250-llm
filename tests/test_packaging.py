@@ -15,6 +15,37 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class PackagingTests(unittest.TestCase):
+    def test_bash_completions_include_current_commands_and_exclude_conflicts(self) -> None:
+        def choices(*args: str) -> set[str]:
+            command = """
+                source "$1"
+                shift
+                COMP_WORDS=(bc250 "$@" "")
+                COMP_CWORD=$(($# + 1))
+                _bc250_complete
+                printf '%s\\n' "${COMPREPLY[@]}"
+            """
+            return set(subprocess.check_output(
+                ["bash", "-c", command, "completion-test", str(ROOT / "packaging/completions/bc250.bash"), *args],
+                text=True,
+            ).split())
+        self.assertIn("inspect", choices("model"))
+        self.assertIn("--adopt-reindexed", choices("document", "ingest"))
+        self.assertNotIn("--prune", choices("document", "ingest", "--adopt-reindexed"))
+        self.assertNotIn("--adopt-reindexed", choices("document", "ingest", "--prune"))
+        self.assertIn("--knowledge", choices("document", "status"))
+        self.assertEqual(choices("maintenance", "run"), {"backup", "prune", "all"})
+        self.assertIn("enable", choices("maintenance", "backup-export"))
+        self.assertIn("prune-sources", choices("storage"))
+        self.assertIn("--yes", choices("storage", "dedupe"))
+        self.assertEqual(choices("ocr", "status"), {"glm", "ovis"})
+        self.assertEqual(choices("ocr", "test"), {"glm", "ovis"})
+        self.assertIn("balanced", choices("advanced", "ollama-profile"))
+        self.assertIn("--save-default-token", choices("advanced", "openwebui", "init"))
+        self.assertNotIn("--save-default-token", choices("advanced", "openwebui", "status"))
+        self.assertTrue({"campaign", "rescore", "adjudication-summary"} <= choices("advanced", "benchmark"))
+        self.assertIn("fixed-replay", choices("advanced", "benchmark", "campaign"))
+
     def test_release_identity_is_consistent(self) -> None:
         version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
         spec = (ROOT / "packaging/bc250-llm-server.spec").read_text(encoding="utf-8")
@@ -480,7 +511,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn('source "$runtime_env"', installer)
         self.assertNotIn('BC250_OLLAMA_VERSION="0.34.0"', installer)
         self.assertIn('requested="$BC250_OLLAMA_VERSION"', installer)
-        self.assertIn("BC250_OLLAMA_VERSION=0.40.15", (ROOT / "config/runtime.env").read_text())
+        self.assertIn("BC250_OLLAMA_VERSION=0.40.26", (ROOT / "config/runtime.env").read_text())
         self.assertIn("package standard $BC250_OLLAMA_VERSION", verify)
 
     def test_ollama_topology_is_statically_packaged_and_local_only(self) -> None:
@@ -575,14 +606,14 @@ class PackagingTests(unittest.TestCase):
         )
         self.assertIn('temp-read = "sysfs"', config)
 
-    def test_open_webui_v0133_is_digest_pinned(self) -> None:
+    def test_open_webui_v0143_is_digest_pinned(self) -> None:
         quadlet = (ROOT / "config/containers/open-webui.container").read_text(
             encoding="utf-8"
         )
-        self.assertIn("# v0.13.3, pinned OCI index digest.", quadlet)
+        self.assertIn("# v0.14.3, pinned OCI index digest.", quadlet)
         self.assertIn(
             "Image=ghcr.io/open-webui/open-webui@sha256:"
-            "46b59158e6558eeb980bc828e0f1b30238ad24d82ed84d5e5eda1dab2a082f14",
+            "49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076",
             quadlet,
         )
         self.assertNotRegex(quadlet, r"(?m)^Image=.*:(?:latest|v0\.12\.3)$")
@@ -604,29 +635,41 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(
             desired["application"],
             {
-                "evaluation.arena.enable": False,
+                "tether.enable": False,
                 "openai.enable": False,
-                "direct.enable": False,
+                "tasks.enable": False,
                 "code_execution.enable": False,
                 "code_interpreter.enable": False,
                 "memories.enable": False,
                 "ui.enable_community_sharing": False,
-                "direct.integrations.enable": False,
+                "chat.programmatic_tool_calling.enable": False,
                 "channels.enable": False,
                 "channels.encryption.enable": False,
                 "apps.enable": False,
                 "subagents.enable": False,
                 "automations.enable": False,
                 "calendar.enable": False,
+                "canvas.enable": False,
+                "artifacts.enable": False,
                 "chat.tool_search.enable": False,
                 "audio.realtime.enabled": False,
                 "web.search.enable": False,
                 "google_drive.enable": False,
                 "onedrive.enable": False,
+                "system_model.voice.prompt.enable": False,
+                "video_generation.enable": False,
+                "image_generation.enable": False,
+                "images.edit.enable": False,
+                "chat.context_compaction.enable": False,
+                "notes.enable": False,
+                "users.enable_status": False,
+                "ui.default_locale": "de-DE",
+                "ui.default_models": "bc250-office-standard",
+                "ui.prompt_suggestions": [],
             },
         )
         self.assertEqual(desired["rag"]["FILE_MAX_SIZE"], 128)
-        self.assertEqual(desired["rag"]["FILE_MAX_COUNT"], 20)
+        self.assertEqual(desired["rag"]["FILE_MAX_COUNT"], 5)
         self.assertIn("pdf", desired["rag"]["ALLOWED_FILE_EXTENSIONS"])
 
     def test_open_webui_pinned_controls_stay_conservative(self) -> None:
@@ -636,9 +679,9 @@ class PackagingTests(unittest.TestCase):
         desired = json.loads(
             (ROOT / "config/openwebui/desired-state.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(desired["task"]["TASK_MODEL_PARAMS"], {})
+        self.assertEqual(desired["task"]["SYSTEM_MODEL_PARAMS"], {})
         self.assertEqual(
-            desired["task"]["TASK_MODEL"],
+            desired["task"]["SYSTEM_MODEL"],
             "task-lfm25-1.2b-instruct-liquidai-q6-k:latest",
         )
         for key in (
@@ -648,20 +691,20 @@ class PackagingTests(unittest.TestCase):
         ):
             self.assertIsInstance(desired["task"][key], str)
             self.assertTrue(desired["task"][key].strip())
-        self.assertIn("Environment=ENABLE_DIRECT_CONNECTIONS=false", quadlet)
+        self.assertIn("Environment=ENABLE_TETHER=false", quadlet)
         self.assertIn("Environment=ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS=false", quadlet)
-        self.assertIn("Environment=RAG_FILE_MAX_SIZE=128", quadlet)
-        self.assertIn("Environment=RAG_FILE_MAX_COUNT=20", quadlet)
+        self.assertIn("Environment=FILE_MAX_SIZE=128", quadlet)
+        self.assertIn("Environment=FILE_MAX_COUNT=5", quadlet)
         self.assertIn(
-            "Environment=\"RAG_ALLOWED_FILE_EXTENSIONS=pdf,txt,md,csv,tsv,doc,docx,xls,xlsx,ppt,pptx,odt,ods,odp,rtf,html,htm,xml,json,epub\"",
+            "Environment=\"ALLOWED_FILE_EXTENSIONS=pdf,txt,md,csv,tsv,doc,docx,xls,xlsx,ppt,pptx,odt,ods,odp,rtf,html,htm,xml,json,epub\"",
             quadlet,
         )
-        self.assertNotIn("RAG_ALLOWED_FILE_EXTENSIONS=.", quadlet)
+        self.assertNotIn("ALLOWED_FILE_EXTENSIONS=.", quadlet)
         self.assertIn("Environment=OLLAMA_BASE_URL=http://host.containers.internal:11434", quadlet)
         helper = (ROOT / "cmd/openwebui/openwebui-setup.py").read_text(encoding="utf-8")
         self.assertIn('/ollama/config/update', helper)
         self.assertIn("Environment=ENABLE_KNOWLEDGE_FILE_RETENTION=false", quadlet)
-        self.assertIn("Environment=RAG_SYSTEM_CONTEXT=false", quadlet)
+        self.assertIn("Environment=RETRIEVAL_SYSTEM_CONTEXT=false", quadlet)
         self.assertEqual(desired["rag"]["CHUNK_MIN_SIZE_TARGET"], 0)
         self.assertEqual(desired["embedding"]["RAG_EMBEDDING_BATCH_SIZE"], 1)
         self.assertEqual(desired["rag"]["TIKA_SERVER_VERSION"], "4")
@@ -673,18 +716,18 @@ class PackagingTests(unittest.TestCase):
         desired = json.loads(
             (ROOT / "config/openwebui/desired-state.json").read_text(encoding="utf-8")
         )
-        task = desired["task"]["TASK_MODEL"].removesuffix(":latest")
+        task = desired["task"]["SYSTEM_MODEL"].removesuffix(":latest")
         self.assertEqual(task, "task-lfm25-1.2b-instruct-liquidai-q6-k")
         installer = (ROOT / "cmd/system/install.sh").read_text(encoding="utf-8")
-        self.assertIn(".task.TASK_MODEL", installer)
+        self.assertIn(".task.SYSTEM_MODEL", installer)
         self.assertIn(".embedding.RAG_EMBEDDING_MODEL", installer)
         self.assertIn("select(.is_active == true)", installer)
         self.assertIn(
-            f"readonly TASK_MODEL={task}",
+            f"readonly SYSTEM_MODEL={task}",
             (ROOT / "cmd/benchmark/revalidate.sh").read_text(encoding="utf-8"),
         )
         verifier = (ROOT / "cmd/monitoring/verify-server.sh").read_text(encoding="utf-8")
-        self.assertIn('.task.TASK_MODEL // empty', verifier)
+        self.assertIn('.task.SYSTEM_MODEL // empty', verifier)
         self.assertIn('--arg model "$desired_task_model"', verifier)
         catalog = json.loads((ROOT / "models/model-catalog.json").read_text(encoding="utf-8"))
         profiles = json.loads((ROOT / "models/model-profiles.json").read_text(encoding="utf-8"))
@@ -818,6 +861,7 @@ class PackagingTests(unittest.TestCase):
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn("make release-gate", workflow)
         self.assertIn("ruff check .", makefile)
+        self.assertIn('target-version = "py314"', (ROOT / "ruff.toml").read_text(encoding="utf-8"))
         self.assertIn("shellcheck", makefile)
         self.assertIn("ruff rust ShellCheck", workflow)
 
@@ -913,7 +957,7 @@ class PackagingTests(unittest.TestCase):
     def test_openwebui_012_new_network_and_tool_surfaces_are_fail_closed(self) -> None:
         quadlet = (ROOT / "config/containers/open-webui.container").read_text(encoding="utf-8")
         for setting in (
-            "ENABLE_DIRECT_INTEGRATIONS=false",
+            "ENABLE_TOOLS=false",
             "ENABLE_TOOL_SERVERS=false",
             "ENABLE_TOOL_SEARCH=false",
             "ENABLE_CHANNELS=false",
@@ -936,22 +980,22 @@ class PackagingTests(unittest.TestCase):
                 values[key] = value
         quadlet = (ROOT / "config/containers/open-webui.container").read_text(encoding="utf-8")
         tika = (ROOT / "config/containers/tika.container").read_text(encoding="utf-8")
-        self.assertEqual(values["BC250_OLLAMA_VERSION"], "0.40.15")
+        self.assertEqual(values["BC250_OLLAMA_VERSION"], "0.40.26")
         self.assertEqual(
             values["BC250_OLLAMA_PAYLOAD_URL"],
-            "https://github.com/ollama/ollama/releases/download/v0.40.15/ollama-linux-amd64.tar.zst",
+            "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-linux-amd64.tar.zst",
         )
         self.assertEqual(
             values["BC250_OLLAMA_PAYLOAD_SHA256"],
-            "628c018404a4206493efd38e46251c154ede5141b8b8dc85c659b3b027c47379",
+            "af4d3fd9162092b20626fcf1c28903d45fffe4b32a58a10343121467122a802d",
         )
-        self.assertEqual(values["BC250_OPEN_WEBUI_VERSION"], "0.13.3")
-        self.assertEqual(values["BC250_TIKA_VERSION"], "4.2.0-full")
+        self.assertEqual(values["BC250_OPEN_WEBUI_VERSION"], "0.14.3")
+        self.assertEqual(values["BC250_TIKA_VERSION"], "4.3.0-full")
         self.assertEqual(values["BC250_GOVERNOR_VERSION"], "0.4.15")
         self.assertEqual(values["BC250_GOVERNOR_COMMIT"], "34cea69cdf617d1ad05edc71c4c61df501a13c8e")
         self.assertEqual(
             values["BC250_TIKA_IMAGE_DIGEST"],
-            "sha256:4774eaac44f86cdf648ae7b5a367016eaf6f9052adec31e5cff07cff1a0c6e24",
+            "sha256:877baa00c9d3af6106224467c7c3e15a11a676ec0c81681edf9fd6d54c400e7e",
         )
         self.assertIn(f'# v{values["BC250_OPEN_WEBUI_VERSION"]}, pinned OCI index digest.', quadlet)
         self.assertIn(values["BC250_OPEN_WEBUI_IMAGE_DIGEST"], quadlet)

@@ -31,4 +31,9 @@ Filters = [
   'W: dangerous-command-in-%preun rm$',
   'W: dangerous-command-in-%pre rm$',
   'W: dangerous-command-in-%post chmod$',
+  # The private rpm-state transaction marker under /var/lib/rpm-state/bc250-llm-server
+  # is created in %pre and removed in %posttrans/%postun.
+  'W: dangerous-command-in-%pre install$',
+  'W: dangerous-command-in-%posttrans rm$',
+  'W: dangerous-command-in-%postun rm$',
 ]
