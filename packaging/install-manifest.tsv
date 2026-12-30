@@ -89,6 +89,8 @@ file	0644	examples/benchmark/translation-office.json	{share}/benchmark/translati
 file	0644	examples/benchmark/rag-cycle.json	{share}/benchmark/rag-cycle.json
 file	0644	examples/benchmark/rag-quality-office.json	{share}/benchmark/rag-quality-office.json
 file	0644	examples/benchmark/quality-campaign.json	{share}/benchmark/quality-campaign.json
+file	0644	examples/benchmark/prompt-candidates.json	{share}/benchmark/prompt-candidates.json
+file	0644	examples/benchmark/usecase-prompt-candidates.json	{share}/benchmark/usecase-prompt-candidates.json
 file	0644	examples/benchmark/corpus-manifest.schema.json	{share}/benchmark/corpus-manifest.schema.json
 file	0644	examples/benchmark/corpus-inventory.schema.json	{share}/benchmark/corpus-inventory.schema.json
 file	0644	examples/benchmark/corpus-manifest.example.json	{share}/benchmark/corpus-manifest.example.json
