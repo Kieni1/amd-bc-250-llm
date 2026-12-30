@@ -16,7 +16,7 @@ CANDIDATE="${1:-}"
 ROUNDS="${2:-${BC250_SCREEN_ROUNDS:-1}}"
 SHARE='/usr/share/bc250-llm-server'
 DESIRED_STATE="$SHARE/openwebui/desired-state.json"
-BASELINE="$(jq -er '.task.TASK_MODEL | sub(":latest$"; "")' "$DESIRED_STATE")"
+BASELINE="$(jq -er '.task.SYSTEM_MODEL | sub(":latest$"; "")' "$DESIRED_STATE")"
 [[ "$BASELINE" == task-* ]] || { printf 'ERROR: invalid package task baseline: %s\n' "$BASELINE" >&2; exit 2; }
 MAIN_URL='http://127.0.0.1:11434'
 TASK_URL='http://127.0.0.1:11435'

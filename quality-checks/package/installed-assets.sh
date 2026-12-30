@@ -79,7 +79,7 @@ do
     fi
 done
 jq -e '
-  .task.TASK_MODEL == "task-lfm25-1.2b-instruct-liquidai-q6-k:latest"
+  .task.SYSTEM_MODEL == "task-lfm25-1.2b-instruct-liquidai-q6-k:latest"
   and (.task.TITLE_GENERATION_PROMPT_TEMPLATE | type == "string" and length > 0)
   and (.task.TAGS_GENERATION_PROMPT_TEMPLATE | type == "string" and length > 0)
   and (.task.QUERY_GENERATION_PROMPT_TEMPLATE | type == "string" and length > 0)
