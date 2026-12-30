@@ -41,6 +41,7 @@
             "type": "string",
             "minLength": 1
           },
+          "page": {"type": "integer", "minimum": 1},
           "score": {
             "type": [
               "number",
