@@ -3,16 +3,28 @@
 This is the common-path operator sheet. Use [`docs/OPERATIONS.md`](docs/OPERATIONS.md)
 for the complete command reference and the topic docs for rationale/recovery details.
 
-Current accepted DEVICE package: **`bc250-llm-server-0.20.0-3`**. The earlier `bc250-llm-server-0.20.0-4` SOURCE is frozen and superseded, not DEVICE-accepted. **`bc250-llm-server-0.20.0-5` SOURCE is finalized** and provisionally installed on DEVICE; it carries K6 dense Documents/RAG and evaluator fixes plus model-catalog, translation, managed-document, topology and maintenance/backup/Pi updates. Production roles and upstream runtime pins are not promoted. Selected GitHub BUILD provenance and complete exact-RPM DEVICE qualification remain pending. After upgrading, rerun `sudo bc250 maintenance setup` to enable the new documents backup timer.
+**`bc250-llm-server-0.21.0-1` development candidate · 30 December 2026**
 
-Release 1.13 keeps the accepted 1.12 runtime/model/RAG baseline unchanged and adds bounded package hardening/UX: fail no-usable-text ingestion clearly, retain knowable rollback provenance, distinguish proven package Modelfile updates from local drift, and clarify duplicate/optional-model reconciliation behavior.
+Fedora 45 is the build and host target. Open WebUI 0.14.3 and Apache Tika 4.3.0-full
+are pinned alongside Ollama 0.40.26 on the existing four lanes. MiniCPM5, Hy-MT3 and Qwen3.6
+IQ2_XXS are optional experiments. Recommended weights and Office roles stay unchanged.
 
-**`bc250-llm-server-0.20.0-6` SOURCE candidate (9 Nov 2026):** Open WebUI 0.13.3 +
-Ollama 0.40.15 + governor 0.4.15 are pinned for the next GitHub RPM build.
-Two separate private DE/FR RAG testing recipes are provided in
-`examples/openwebui/`, not auto-installed as production models. No kernel
-pin, role promotion, K6 change or automatic GPU power-policy change.
-BUILD and DEVICE qualification remain outstanding.
+Open WebUI accepts up to **five attachments per browser chat**. Start a new
+chat if an older one already exceeds that limit. Deep accepts up to three
+files with up to 30,000 extracted characters in total. For longer sources use [Documents](docs/RAG.md#upload-resource-limits).
+
+During development, ordinary users can see all installed active main and task models,
+including community derivatives. Review these grants before deployment. Only admins
+see the active-user count. Easter eggs remain enabled.
+
+The preceding `0.20.0-7` build was installed and partially evaluated. The owner
+skipped formal acceptance. The last accepted DEVICE package remains `0.20.0-6`.
+
+After upgrading, rerun `sudo bc250 maintenance setup` to enable scheduled document backups.
+Paste one translation section at a time, up to 4,500 characters and 6,000 UTF-8 bytes.
+Per-message API file references can be discarded,
+and cancelled answers can appear complete. The opt-in private DE/FR RAG recipes
+remain under `examples/openwebui/`.
 
 ## Normal day-to-day use
 
@@ -96,10 +108,10 @@ Document/knowledge synchronization is loopback-only by default and token-file sy
 
 ## Models
 
-The accepted 0.20.0-3 package and the 0.20.0-5 SOURCE retain **Office - Generalist** as a new curated candidate backed by
-`prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k`. It is a community safety-ablated Nemotron
-variant whose Generalist acquisition and topology passed 0.20.0-3 DEVICE qualification; existing Standard/Documents/Advanced/Deep/Translation
-roles are not silently repointed. New official and community challengers are opt-in except where the
+From `0.20.0-7` (DEC-059) **Office - Generalist** is no longer a production role. Its community
+safety-ablated Nemotron model is the experiment `exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k`
+(visible during development). Upgrades remove the Generalist preset; `bc250 model purge-retired` removes the
+old `prod-` registration and file. Standard/Documents/Advanced/Deep/Translation roles are unchanged. New official and community challengers are opt-in except where the
 catalog explicitly marks a production candidate.
 
 ```bash

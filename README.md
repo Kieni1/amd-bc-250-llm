@@ -1,38 +1,49 @@
 # BC-250 local LLM appliance
 
-BC-250 LLM Server is a Fedora 44 appliance for private, local office AI on AMD BC-250 hardware.
+BC-250 LLM Server is a Fedora 45 appliance for private, local office AI on AMD BC-250 hardware.
 It provides a Vulkan-oriented Ollama stack, Open WebUI, managed document workflows, model management,
 hardware profiles, diagnostics and optional specialist tools.
 
-Current accepted DEVICE baseline: **`bc250-llm-server-0.20.0-3`**. Its SOURCE, Fedora 44 GitHub BUILD and exact DEVICE upgrade/convergence/reboot/Tika acceptance are closed. The runtime stack remains Ollama 0.40.13, Open WebUI 0.12.5, Tika 4.2.0-full and governor 0.4.14.
+**`bc250-llm-server-0.21.0-1` development candidate · 30 December 2026**
 
-The **`bc250-llm-server-0.20.0-4` SOURCE is frozen** as an earlier unaccepted candidate. The **`bc250-llm-server-0.20.0-5` SOURCE is finalized** and an RPM is reported installed provisionally (full DEVICE acceptance and authoritative build-selection provenance remain open): the original K6 Documents/RAG and evaluator changes are carried forward with translation-integrity safeguards, managed-document lifecycle corrections, experimental-model pruning, model workflow/Agent topology protections, and maintenance/backup/Pi companion fixes. Production role assignments and pinned upstream runtime remain unchanged. Selected GitHub BUILD provenance and full exact-RPM DEVICE acceptance remain independent open gates. After upgrading, rerun `sudo bc250 maintenance setup` to enable the documents backup timer.
+Fedora 45 is the build and host target. Open WebUI 0.14.3 and Apache Tika 4.3.0-full
+are pinned alongside Ollama 0.40.26 on the existing four lanes. MiniCPM5, Hy-MT3 and Qwen3.6
+IQ2_XXS are optional experiments. Recommended weights and Office roles stay unchanged.
 
-This is a pre-production project for a trusted office LAN. It prioritizes
-repeatable model comparisons, local data processing and understandable
-operator controls. It is not an Internet-facing appliance, and neither model
-outputs nor experimental hardware settings should be treated as production
-assurances.
+Open WebUI accepts up to **five attachments per browser chat**. Start a new
+chat if an older one already exceeds that limit. Deep accepts up to three
+files with up to 30,000 extracted characters in total. For longer sources use [Documents](docs/RAG.md#upload-resource-limits).
 
-### Runtime refresh selected for `0.20.0-6` (9 November 2026; SOURCE only)
+Managed ingestion records Knowledge and file IDs in a private corpus ledger.
+See [RAG operations](docs/RAG.md#6-markdown-metadata-validation-and-ingestion)
+for approval checks, index rebuilds and recovery after interrupted uploads.
 
-The **`bc250-llm-server-0.20.0-6` SOURCE candidate** pins Open WebUI **0.13.3** (upstream
-Knowledge escaped-punctuation fix #33936), Ollama **0.40.15** and Cyan
-Skillfish governor **v0.4.15**. The image/payload are digest-pinned, and
-the governor's upstream udev device-alias rule is packaged with its
-`BindsTo=` service ordering. These changes do **not** change the kernel, Mesa,
-CU layout, device governor frequency/voltage policy, K6, models or role
-assignments. They are not part of the finalized 0.20.0-5 bytes and have
-not completed Fedora BUILD or DEVICE qualification. The `0.20.0-6` SOURCE also
-ships **opt-in private DE/FR RAG testing recipes** (see
-`examples/openwebui/README.md`), not automatically published roles.
-The 0.20.0-5 provisional DEVICE translation attachment API failure remains
-a separate exact-candidate DEVICE regression; no security exposure is assumed. See `docs/OPENWEBUI.md`,
-`docs/OLLAMA.md` and `development/OPEN-FINDINGS.md`.
+The Office presets add formal DE/FR correspondence, ready-to-paste drafts and
+date-aware instructions. For document searches choose Documents. Use Deep for
+analysis of short pasted passages. For translation paste one section at a time
+(up to 4,500 characters and 6,000 UTF-8 bytes). Each section is independent.
+Check important names, figures and obligations against the original.
+
+During development, ordinary users can see all installed active main and task models,
+including community derivatives. Review these grants before deployment. Only admins
+see the active-user count. Easter eggs remain enabled.
+
+The preceding `0.20.0-7` build was installed and partially evaluated. The owner
+skipped formal acceptance. The last accepted DEVICE package remains `0.20.0-6`.
+
+Deploy only on a trusted LAN. After upgrading, rerun `sudo bc250 maintenance setup`
+to enable the documents backup timer. Keep corpus data and credentials private.
+The accepted baseline has two known translation limitations. Open WebUI can discard
+per-message file references before filtering (C3), and cancellation can leave
+an incomplete answer without a warning (D7). Paste source text for translation
+instead of attaching files, one section at a time.
+
+The package includes opt-in private DE/FR RAG recipes under `examples/openwebui/`.
+See [Open WebUI](docs/OPENWEBUI.md) for the configured roles and retrieval policy.
 
 ## What this appliance is for
 
-For an ordinary office user, the intended entry point is Open WebUI at `http://SERVER_IP/` and the curated **Office** roles: Standard for routine drafting, Documents for grounded work over reviewed local knowledge, Translation for explicit DE↔FR translation, Generalist/Advanced for harder general work, and Deep only when the extra latency is justified. Users should not need to manage raw model names for normal work.
+For an ordinary office user, the intended entry point is Open WebUI at `http://SERVER_IP/` and the curated **Office** roles: Standard for routine drafting, Documents for grounded work over reviewed local knowledge, Translation for explicit DE↔FR translation, Advanced for harder general work, and Deep only when the extra latency is justified. Users should not need to manage raw model names for normal work.
 
 For the appliance operator, the normal lifecycle is intentionally small: `bc250 status`, `bc250 health`, `bc250 verify`, controlled model/document updates, verified local backups, and occasional package upgrades. Advanced benchmark, Agent, MTP and OCR commands are opt-in specialist tools; they are not prerequisites for a healthy office appliance.
 
@@ -40,7 +51,7 @@ The filesystem corpus under `/srv/bc250-documents` remains the source of truth f
 
 ## Install
 
-Keep the Fedora 44 binary RPM beside the repository bootstrap and run:
+Keep the Fedora 45 binary RPM beside the repository bootstrap and run:
 
 ```bash
 sudo ./install
@@ -125,7 +136,10 @@ from the single packaged `openwebui/desired-state.json` through supported APIs.
 During the pre-v1 testing phase the normal main/task Open WebUI providers remain available for
 comparison, and `bc250 advanced openwebui` synchronizes their discovered Ollama inventories into
 package-managed testing records. Curated Office roles remain the recommended product paths. Raw
-production/task models and the selected non-forbidden experiments remain available for comparison. Retired Qwen3.6 35B, Qwen3.8 Unsloth and ISTA IQ3_S are no longer active package-published choices; ISTA IQ3_XXS remains the ordinary-user Deep-fit experiment. New Heretic controls have `forbidden` package exposure (admins may still see raw provider models). Only package-managed discovery records and grants are reconciled; unrelated administrator-created records and grants are preserved.
+production and task models and all active experiments are visible for development.
+The retired Qwen3.6 IQ3_S registration remains excluded. Only package-managed
+discovery records and grants are reconciled. Administrator-created records and grants are preserved.
+
 Agent `11436` and embedding `11437` remain separate from the chat selector by topology. Arena is
 package-converged off; use `sudo bc250 advanced openwebui init` later
 if that step was skipped. The default endpoint is unencrypted HTTP; see
@@ -138,7 +152,6 @@ if that step was skipped. The default endpoint is unencrypted HTTP; see
 | Standard office work | `prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl` |
 | Documents and RAG | `prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl` |
 | German–French translation | `prod-translate-gemma4-sub-e4b-17s-q4-k-xl` via explicit DE→FR / FR→DE Open WebUI roles |
-| Generalist (0.20.0 candidate) | `prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k` via Office - Generalist (`think=false`, bounded output); community safety-ablated weights, pending DEVICE qualification |
 | General / higher-quality office | `prod-qwen35-9b-unsloth-q6-k` via Advanced (`think=true`, `presence_penalty=1.5`) and explicit Advanced Structured (`think=false`, retained `presence_penalty=0.0`) roles |
 | Deep reasoning | `prod-gpt-oss20b-ggml-org-mxfp4` |
 | Retrieval embedding | `embed-jina-v5-small-retrieval-q4-k-m` |
@@ -152,7 +165,9 @@ reached the campaign's 512 MiB safety floor after only a few resident subruns. Q
 separate higher-quality general-office option; this RAG decision is about sustained memory margin,
 not a semantic-quality failure.
 
-The accepted 0.20.0-3 release and the 0.20.0-5 SOURCE catalog retain only bounded, role-relevant comparisons. Active experiment candidates include official Index-Translate 9B (with a conditional 2B efficiency variant), TIR Qwen3.5 9B non-thinking, Unsloth Gemma 4 12B QAT, ISTA Qwen3.8 27B IQ3_XXS (the sole remaining Deep fit gate), Spark-X2.6 4B, GLM-OCR and OvisOCR2, and two admin-only Heretic controls. Official LFM3 1.7B is now an **optional `task-*` challenger** on the task lane, not an `exp-*` main-lane model. Redundant Granite 3B, MiniCPM-V, LFM3-VL, DavidAU, ISTA IQ3_S and other eliminated controls have retirement records; they are **not** active discovery or publication targets. Actual candidate identities come from `models/model-catalog.json`; use `bc250 model list` rather than this narrative as the operator inventory. No retirement record deletes previously installed weights automatically.
+Use `bc250 model list` for current identifiers and [MODELS.md](MODELS.md) for
+comparison settings. Optional experiments stay outside the recommended set.
+Retiring a catalog entry leaves installed files and registrations intact.
 
 The manager keeps model capabilities distinct from role-policy and measured quality: the catalog owns provider and intrinsic capability metadata, profiles own qualification/exposure, and Modelfiles own runtime parameters. Native tool capability is not proven by the static Agent output-contract tests. Experimental registration, community model provenance, local memory fit and online model-card claims do not constitute DEVICE promotion; current Standard, Documents, Advanced, Deep, Translation, task and embedding role choices remain unchanged.
 Experimental models are never silent replacements for the defaults above. During `bc250 install`,
@@ -201,18 +216,18 @@ reset and maintenance internals out of the normal daily path. Their complete syn
 
 | Component | Purpose |
 |---|---|
-| Cyan Skillfish governor v0.4.15 **SOURCE** (v0.4.14 DEVICE accepted) | BC-250 SMU governor; unchanged fresh-install range 350–1850 MHz; new GPU udev ordering |
-| Ollama v0.40.15 **SOURCE** (v0.40.13 DEVICE accepted) | Vulkan runtime with normal main/task/embedding lanes and exclusive agent mode |
-| Open WebUI v0.13.3 **SOURCE** (v0.12.5 DEVICE accepted) and Tika v4.2.0-full | Escaped-punctuation Knowledge search fix; bootstrap and persisted Automations/Calendar disabled; Tika shim retained pending DEVICE check |
+| Cyan Skillfish governor v0.4.15 | BC-250 SMU governor; unchanged fresh-install range 350–1850 MHz; new GPU udev ordering |
+| Ollama v0.40.26 **SOURCE** (v0.40.15 DEVICE accepted) | Vulkan runtime with normal main/task/embedding lanes and exclusive agent mode |
+| Open WebUI v0.14.3 and Tika v4.3.0-full | System model API for title and tags, saved model inventory with grants, Tika Markdown guard |
 | nginx | Trusted-LAN HTTP entry point |
 | Model manager | Strict Modelfile discovery, GGUF download/registration, OCR experiments and cleanup |
 | Document lifecycle | Local DE/FR/bilingual preparation, human review, provenance validation and Open WebUI knowledge sync |
 | Operations | Status, verification, benchmark, maintenance and diagnostics |
 | CU tools | Live WGP manager with saved boot restoration and compact status verification |
 
-Release 0.14.1-1.12 is the accepted runtime/dependency DEVICE baseline. It updated Ollama to 0.40.13, Open WebUI to 0.12.5 and Apache Tika to 4.2.0-full while retaining the four-lane Vulkan/iGPU topology, model set and retrieval tuning; the completed DEVICE campaign also covered malformed-input containment, broad Tika formats, RAG endurance, parallel ingestion, restart persistence and full authenticated revalidation.
+Release 0.14.1-1.12 is a historical runtime/dependency DEVICE baseline. It updated Ollama to 0.40.13, Open WebUI to 0.12.5 and Apache Tika to 4.2.0-full while retaining the four-lane Vulkan/iGPU topology, model set and retrieval tuning; the completed DEVICE campaign also covered malformed-input containment, broad Tika formats, RAG endurance, parallel ingestion, restart persistence and full authenticated revalidation.
 
-Release 0.14.1-1.13 was a historical DEVICE-accepted baseline. Release 0.20.0-3 is now the current accepted package and carries the subsequent quality-campaign/model work, Tika operator-boundary and translation-oracle corrections. The frozen 0.20.0-4 SOURCE proposed K6 and bounded evaluator fixes but never gained transferable BUILD/DEVICE acceptance. Those changes are carried into the finalized 0.20.0-5 SOURCE with subsequent corrections; its BUILD selection provenance and complete DEVICE acceptance have not been established.
+Release 0.14.1-1.13 was a historical DEVICE-accepted baseline. Release 0.20.0-3 was the accepted package before 0.20.0-6 and carries the subsequent quality-campaign/model work, Tika operator-boundary and translation-oracle corrections. The frozen 0.20.0-4 SOURCE proposed K6 and bounded evaluator fixes but never gained transferable BUILD/DEVICE acceptance. Those changes were carried into 0.20.0-5 and then into the accepted 0.20.0-6.
 
 Release 0.14.1-1.9 remains an older broad device baseline: it combined the bounded model-management UX update with focused Managed Documents corrections from 1.8 device acceptance. Standalone MTP candidates appear in the same indexed interactive model overview as Ollama models, while explicit MTP selection remains prepare-only and broad convergence excludes MTP. Multi-chunk document normalization fails closed on missing chunk identity, duplicate output or dropped critical identifiers, Agent-mode cleanup covers the readiness-failure window, and review output exposes explicit readiness state.
 Runtime updates remain deliberately pinned rather than following upstream automatically.
@@ -229,11 +244,14 @@ unauthenticated Ollama APIs blocked from untrusted networks.
 
 ## Source and build
 
+`make lint` runs the blocking Ruff and ShellCheck checks. The repository's
+`ruff.toml` targets Python 3.14 so local and CI checks classify standard library
+imports consistently. The target does not select a Ruff release.
 `make validate` is the deterministic repository check. The normal RPM build is
-the Fedora 44 GitHub Actions workflow in `.github/workflows/build-rpm.yml`; it
+the Fedora 45 GitHub Actions workflow in `.github/workflows/build-rpm.yml`; it
 produces binary and source RPM artifacts through the SRPM-first authoritative path.
 Maintainers can reproduce the source-side release gate with `make release-gate`;
-binary RPM construction remains part of the Fedora 44 authoritative build path.
+binary RPM construction remains part of the Fedora 45 authoritative build path.
 Third-party governor and CU sources are pinned in `packaging/upstreams.toml`.
 
 For repeated local builds, `make clean` keeps the verified `sources/` cache; use
