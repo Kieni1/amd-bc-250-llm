@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CONTRACT = json.loads((ROOT / "release-contract.json").read_text(encoding="utf-8"))
 CURRENT_VERSION = CONTRACT["package"]["version"]
 CURRENT_RELEASE = CONTRACT["package"]["rpm_release"]
-CURRENT_NEVRA = f"{CONTRACT['package']['name']}-{CURRENT_VERSION}-{CURRENT_RELEASE}.fc44.x86_64"
+CURRENT_NEVRA = f"{CONTRACT['package']['name']}-{CURRENT_VERSION}-{CURRENT_RELEASE}.fc45.x86_64"
 
 
 class StatusTests(unittest.TestCase):
@@ -252,6 +252,39 @@ ollama_version_line
         self.assertIn("Overall appliance health:", health_source)
         self.assertNotIn("gfx" + "1013", health_source.lower())
 
+    def test_health_warns_when_managed_documents_lack_backup_timer(self) -> None:
+        spec = importlib.util.spec_from_file_location("bc250_health_b2", ROOT / "cmd/monitoring/health.py")
+        health = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(health)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            env = {"BC250_DOCUMENT_ROOT": str(root)}
+
+            def checks_for(state: str) -> list[dict]:
+                checks: list[dict] = []
+                done = subprocess.CompletedProcess(["systemctl"], 1, stdout=state + "\n", stderr="")
+                with mock.patch.dict(os.environ, env), mock.patch.object(health, "run", return_value=done) as run:
+                    health.documents_backup_schedule(checks)
+                self.assertTrue(all("enable" not in " ".join(call.args[0]) or "is-enabled" in call.args[0]
+                                    for call in run.call_args_list))
+                return checks
+
+            self.assertEqual(checks_for("disabled"), [], "no managed corpus means no check")
+            (root / "public/demo/working").mkdir(parents=True)
+            (root / "public/demo/working/draft.md").write_text("x", encoding="utf-8")
+            self.assertEqual(checks_for("disabled"), [], "drafts alone are not an active corpus")
+            (root / "public/demo/active").mkdir()
+            (root / "public/demo/active/doc.md").write_text("x", encoding="utf-8")
+            warned = checks_for("disabled")
+            self.assertEqual([c["status"] for c in warned], ["WARN"])
+            self.assertIn("owui-backup-documents.timer is disabled", warned[0]["detail"])
+            self.assertEqual([c["status"] for c in checks_for("enabled")], ["PASS"])
+        maintenance = (ROOT / "cmd/maintenance/maintenance.sh").read_text(encoding="utf-8")
+        self.assertIn("documents_timer_warning\n", maintenance)
+        self.assertNotIn("systemctl enable --now owui-backup-documents.timer\n", maintenance.replace(
+            "(or: sudo systemctl enable --now owui-backup-documents.timer)", ""))
+
     def test_health_contract_has_no_obsolete_doctor_alias(self) -> None:
         dispatcher = (ROOT / "packaging/bc250").read_text(encoding="utf-8")
         completion = (ROOT / "packaging/completions/bc250.bash").read_text(encoding="utf-8")
@@ -318,7 +351,7 @@ ollama_version_line
                 (
                     "BC250_OPEN_WEBUI_VERSION=0.12.5\n"
                     f"BC250_OPEN_WEBUI_IMAGE_DIGEST=sha256:{'1' * 64}\n"
-                    "BC250_TIKA_VERSION=4.2.0-full\n"
+                    "BC250_TIKA_VERSION=4.3.0-full\n"
                     f"BC250_TIKA_IMAGE_DIGEST=sha256:{'2' * 64}\n"
                 ),
                 encoding="utf-8",
@@ -646,7 +679,7 @@ bc250_failed_systemd_units
                 "BC250_OLLAMA_VERSION=0.40.13\n"
                 "BC250_OPEN_WEBUI_VERSION=0.12.5\n"
                 "BC250_OPEN_WEBUI_IMAGE_DIGEST=sha256:" + "1" * 64 + "\n"
-                "BC250_TIKA_VERSION=4.2.0-full\n"
+                "BC250_TIKA_VERSION=4.3.0-full\n"
                 "BC250_TIKA_IMAGE_DIGEST=sha256:" + "2" * 64 + "\n"
                 "BC250_GOVERNOR_VERSION=0.4.14\n",
                 encoding="utf-8",
@@ -654,7 +687,7 @@ bc250_failed_systemd_units
             rpm = bindir / "rpm"
             rpm.write_text(
                 "#!/usr/bin/env bash\n"
-                f"printf 'bc250-llm-server|0|{CURRENT_VERSION}|{CURRENT_RELEASE}.fc44|x86_64\\n'\n",
+                f"printf 'bc250-llm-server|0|{CURRENT_VERSION}|{CURRENT_RELEASE}.fc45|x86_64\\n'\n",
                 encoding="utf-8",
             )
             rpm.chmod(0o755)
@@ -664,7 +697,7 @@ bc250_failed_systemd_units
                 "import json\n"
                 "json.dump({'runtime_identity': {"
                 "'open_webui': {'expected': {'version': '0.12.5', 'digest': 'sha256:' + '1'*64}, 'observed': {'version': '0.12.5', 'digest': 'sha256:' + '1'*64}, 'match': True}, "
-                "'tika': {'expected': {'version': '4.2.0-full', 'digest': 'sha256:' + '2'*64}, 'observed': {'version': '4.2.0-full', 'digest': 'sha256:' + '2'*64}, 'match': True}"
+                "'tika': {'expected': {'version': '4.3.0-full', 'digest': 'sha256:' + '2'*64}, 'observed': {'version': '4.3.0-full', 'digest': 'sha256:' + '2'*64}, 'match': True}"
                 "}}, __import__('sys').stdout)\n",
                 encoding="utf-8",
             )
@@ -749,7 +782,7 @@ class VerifyTests(unittest.TestCase):
         runtime_sources = source + (ROOT / "install").read_text(encoding="utf-8")
         self.assertNotRegex(
             runtime_sources,
-            r"\b[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc44(?:\.[A-Za-z0-9_]+)?\b",
+            r"\b[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.fc45(?:\.[A-Za-z0-9_]+)?\b",
         )
 
     def test_verify_reports_dependent_lane_checks_as_skipped(self) -> None:

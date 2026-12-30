@@ -176,6 +176,49 @@ def resources(checks: list[dict[str, Any]], status: dict[str, Any]) -> None:
         add(checks, "swap", "WARN", "swap usage unavailable")
 
 
+DOCUMENTS_TIMER = "owui-backup-documents.timer"
+
+
+def managed_documents_present(root: Path) -> bool | None:
+    """True when any <scope>/<collection>/active/ holds a file; None if unreadable."""
+    try:
+        for scope in ("public", "confidential"):
+            base = root / scope
+            if not base.is_dir():
+                continue
+            for collection in base.iterdir():
+                active = collection / "active"
+                if active.is_dir() and any(entry.is_file() for entry in active.iterdir()):
+                    return True
+    except PermissionError:
+        return None
+    return False
+
+
+def documents_backup_schedule(checks: list[dict[str, Any]]) -> None:
+    # B2: RPM upgrades never enable newly added maintenance timers. Warn only;
+    # timer policy stays an explicit operator choice.
+    root = Path(os.environ.get("BC250_DOCUMENT_ROOT", "/srv/bc250-documents"))
+    present = managed_documents_present(root)
+    if not present:
+        return
+    result = run(["systemctl", "is-enabled", DOCUMENTS_TIMER], timeout=30)
+    if result is None:
+        return
+    state = result.stdout.strip() or "unknown"
+    if state == "enabled":
+        add(checks, "documents-backup-timer", "PASS", f"{DOCUMENTS_TIMER} enabled", category="maintenance")
+    else:
+        add(
+            checks,
+            "documents-backup-timer",
+            "WARN",
+            f"managed documents exist but {DOCUMENTS_TIMER} is {state}; run `sudo bc250 maintenance setup` "
+            f"or `sudo systemctl enable --now {DOCUMENTS_TIMER}`",
+            category="maintenance",
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="bc250 health", description="Run read-only appliance health diagnostics.")
     parser.add_argument("--json", action="store_true", help="emit machine-readable diagnostics")
@@ -206,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     topology(checks, status)
     runtime_identities(checks, status)
     resources(checks, status)
+    documents_backup_schedule(checks)
     verify_product(checks, libexec)
 
     failures = sum(item["status"] == "FAIL" for item in checks)

@@ -305,8 +305,16 @@ section "Platform"
 kernel="$(uname -r)"
 info "running kernel: $kernel"
 if command -v rpm >/dev/null 2>&1; then
-  mesa="$(rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' mesa-vulkan-drivers 2>/dev/null || true)"
-  [[ -n "$mesa" ]] && info "Mesa: $mesa" || warn "mesa-vulkan-drivers package not found"
+  if mesa="$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' mesa-vulkan-drivers.x86_64 2>/dev/null)"; then
+    info "Mesa: mesa-vulkan-drivers-$mesa"
+    # Advisory only. Fedora can backport the RADV fix to earlier releases.
+    # Compare the installed upstream version separately from the Fedora release.
+    if ! printf '%s\n' 26.3.3 "${mesa%%-*}" | LC_ALL=C sort -V -C; then
+      warn "Mesa $mesa: check for the RADV GPU hang fix in 26.3.3 or a distribution backport."
+    fi
+  else
+    warn "mesa-vulkan-drivers.x86_64 package not found"
+  fi
 fi
 if lspci -nn 2>/dev/null | grep -qiE '13fe|Cyan Skillfish|BC-250'; then
   ok "BC-250/Cyan Skillfish PCI device detected"
@@ -612,7 +620,7 @@ if ((agent_active == 0)); then
     task_tags="$(curl -fsS http://127.0.0.1:11435/api/tags 2>/dev/null || true)"
     # The package desired state, not an independently copied literal, owns the
     # dedicated task-lane model identity.
-    desired_task_model="$(jq -r '.task.TASK_MODEL // empty | sub(":latest$"; "")' "$DESIRED_STATE_FILE" 2>/dev/null || true)"
+    desired_task_model="$(jq -r '.task.SYSTEM_MODEL // empty | sub(":latest$"; "")' "$DESIRED_STATE_FILE" 2>/dev/null || true)"
     if [[ -n "$desired_task_model" && -n "$task_tags" ]] && jq -e --arg model "$desired_task_model" \
         'any(.models[]?; (.name | sub(":latest$"; "")) == $model)' \
         <<< "$task_tags" >/dev/null 2>&1; then
@@ -721,6 +729,28 @@ for key in OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_FLASH_ATTENTION \
   value="$(grep -oE "${key}=[^ ]+" <<< "$ollama_env" | tail -1 || true)"
   [[ -n "$value" ]] && info "$value" || warn "$key is not visible in the effective service environment"
 done
+# Compare the configured runner limits even on inactive lanes, without
+# starting services or printing unrelated environment values.
+verify_prompt_cache() {
+  local unit="$1" environment setting key expected value
+  environment="$(systemctl show "$unit" -p Environment --value 2>/dev/null || true)"
+  shift
+  for setting in "$@"; do
+    key="${setting%%=*}"
+    expected="${setting#*=}"
+    value="$(tr ' ' '\n' <<< "$environment" | sed -n "s/^${key}=//p" | tail -n1)"
+    if [[ "$value" == "$expected" ]]; then
+      info "$unit: $key=$value"
+    else
+      warn "$unit: $key=${value:-unset} (packaged value $expected)"
+    fi
+  done
+}
+verify_prompt_cache ollama.service LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=8
+verify_prompt_cache ollama-agent.service LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=8
+verify_prompt_cache ollama-task.service LLAMA_ARG_CACHE_RAM=0
+verify_prompt_cache ollama-embedding.service LLAMA_ARG_CACHE_RAM=0
+
 if grep -qE '(^| )OLLAMA_NO_CLOUD=1( |$)' <<< "$ollama_env"; then
   ok "main Ollama cloud features are disabled"
 else
@@ -740,6 +770,9 @@ if command -v journalctl >/dev/null 2>&1; then
     2>/dev/null || true)"
   kernel_log="$(journalctl -k -b --no-pager -n 1000 2>/dev/null || \
     dmesg 2>/dev/null | tail -n 1000 || true)"
+  if grep -qiF 'truncating input prompt' <<< "$ollama_log"; then
+    warn "Recent Ollama logs report input truncation. Start a shorter chat or use fewer attachments and recheck source evidence."
+  fi
   vulkan_failures="$(printf '%s\n%s\n' "$ollama_log" "$kernel_log" | \
     grep -Ei 'ErrorDeviceLost|Not enough memory for command submission|ring comp_[[:alnum:]_.-]+[[:space:]]+timeout' | \
     tail -n 20 || true)"

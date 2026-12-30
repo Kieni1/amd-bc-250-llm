@@ -65,6 +65,18 @@ class StateTests(unittest.TestCase):
             self.assertEqual(current.source_status, "current")
             self.assertEqual(current.modelfile_status, "current")
             self.assertEqual(current.registration_status, "current")
+            marker_path = current.runtime_modelfile
+            modelctl.begin_registration(marker_path)
+            interrupted = modelctl.inspect_model_state(defaults, model, registrations={"prod-test"})
+            self.assertEqual(interrupted.registration_status, "drift")
+            self.assertEqual(interrupted.overall_status, "DRIFT")
+            with patch.object(modelctl, "registered_models", side_effect=[set(), {"prod-test"}]):
+                with self.assertRaises(modelctl.ModelError):
+                    modelctl.complete_registration(marker_path, "localhost", "prod-test")
+                self.assertTrue(modelctl.registration_marker(marker_path).exists())
+                modelctl.complete_registration(marker_path, "localhost", "prod-test")
+                self.assertFalse(modelctl.registration_marker(marker_path).exists())
+
 
             runtime.write_text("FROM /wrong/model.gguf\n", encoding="utf-8")
             drift = modelctl.inspect_model_state(
