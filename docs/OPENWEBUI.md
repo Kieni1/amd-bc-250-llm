@@ -1,18 +1,14 @@
 # Open WebUI
 
-The last fully DEVICE-accepted baseline, `0.20.0-3`, uses **Open WebUI 0.12.5**,
-**Ollama 0.40.13** and **Apache Tika 4.2.0-full**. A provisional 2026-11-08
-DEVICE handover reports 0.20.0-5 installed with effective K6, but **does not
-close full DEVICE acceptance**.
-
-**`0.20.0-6` SOURCE candidate (2026-11-09):** the source pins **Open WebUI 0.13.3**
-and **Ollama 0.40.15**, while retaining Tika 4.2.0-full. These are candidates,
-not a newly accepted RPM. The package runtime source of truth is
+`0.21.0-1` pairs Open WebUI 0.14.3 with Ollama 0.40.26. The accepted DEVICE package, `0.20.0-6` (2026-11-10), uses **Open WebUI 0.13.3**,
+**Ollama 0.40.15** and **Apache Tika 4.2.0-full**, with effective K6 confirmed on
+DEVICE. The previous accepted package, `0.20.0-3`, used Open WebUI 0.12.5 and
+Ollama 0.40.13. The package runtime source of truth is
 `config/runtime.env` (installed as `/usr/share/bc250-llm-server/runtime.env`).
 Open WebUI 0.13.3 contains upstream fix `ad95407` for escaped punctuation in
-`grep_knowledge_files`. After upgrade, verify actual chat-level Knowledge
-attachment/isolation, the `Art\. 40` and `Art. 40` searches and UUID-based file
-viewing. Upstream inclusion is not DEVICE confirmation.
+`grep_knowledge_files`. DEVICE observed escaped and literal searches producing
+grounded answers; a structured grep-result match for the escaped form is still
+REVIEW, as is live per-question Knowledge scope for the private DE/FR presets.
 
 The package uses two layers deliberately:
 
@@ -26,8 +22,8 @@ The package uses two layers deliberately:
 The frozen `0.20.0-4` SOURCE introduced, and the `0.20.0-5` SOURCE carries forward, the canonical Documents/RAG default as
 **dense Jina v5 small / token chunks 1500 with 200 overlap / TOP_K=6 /
 threshold 0**, with Gemma still generating answers. `TOP_K` is a retrieval
-limit, not a guarantee that every question returns six chunks. The accepted
-`0.20.0-3` RPM retains K4; the K6 setting is **not installed by updating these docs**. The installed `0.20.0-5` provisional DEVICE evidence observes effective K6, but complete release acceptance is still pending; the new `0.20.0-6` RPM requires its own effective K6 readback. `bc250 advanced openwebui apply` converges the
+limit, not a guarantee that every question returns six chunks. The earlier
+`0.20.0-3` RPM retained K4; accepted `0.20.0-6` DEVICE readback confirms effective K6 (including after reboot). `bc250 advanced openwebui apply` converges the
 package-owned retrieval settings, including TOP_K; changing those values
 only in the Open WebUI administrator UI is reported as drift, not a persistent
 package exception. A deliberately supplied `BC250_OWUI_DESIRED_STATE` file
@@ -40,6 +36,23 @@ generated Open WebUI signing secret in the root-only
 `/var/lib/bc250-llm-server/secrets/open-webui.env`; this is application key
 material, not an administrator credential, and keeps sessions/tokens valid when
 the container is recreated.
+
+## Open WebUI 0.14.3 integration
+
+The package keeps the local task lane on port 11435. The `task` section now
+uses `SYSTEM_MODEL`, `SYSTEM_MODEL_EXTERNAL` and `SYSTEM_MODEL_PARAMS`.
+Setup reads and updates `/api/v1/system_model/config` and clears the title,
+tag and query model overrides so these jobs follow the chosen default.
+The unrelated collaborative Tasks feature remains disabled.
+
+Apply and status use the administrator inventory at `/api/v1/models/all`.
+They separate presets from base overrides by `base_model_id`. Apply checks
+ownership before import. An offline provider, malformed inventory or duplicate
+ID across lanes stops reconciliation before writes. An empty, valid inventory
+can retire stale package-managed discovery records. Check the user-facing
+selector and `/api/models` with an ordinary account separately. Access to a
+preset requires read access to its base as well. Documents enables only
+Knowledge and user input in the built-in tool categories for this version.
 
 ## First setup
 
@@ -60,6 +73,14 @@ OWUI_API_KEY=TEMPORARY_ADMIN_KEY sudo -E bc250 advanced openwebui status
 sudo bc250 advanced openwebui save-key --token-file FILE
 ```
 
+A plain `init` does not save a maintenance key. If optional key creation fails,
+installation continues to verification. For a new key, sign in again with
+`sudo bc250 advanced openwebui init --save-default-token` and complete setup
+promptly. Open WebUI normally requires a sign-in within the previous five minutes
+to create a key. For an existing key, use `save-key --token-file FILE` with
+the original protected key file. The displayed hint cannot recover it.
+Rerun `sudo bc250 maintenance setup` if upload pruning was skipped.
+
 `init` offers administrator sign-in/create or protected API-key-file authentication.
 When the verified package credential at `/var/lib/bc250-llm-server/secrets/openwebui-admin.key`
 is present, package consumers use it automatically. An explicit `--token-file FILE` overrides that
@@ -69,29 +90,32 @@ Add `--verbose` to print the verified active role/base-model mapping, translatio
 task/RAG defaults and package-owned Function state. The installer may hold a sign-in JWT or supplied bearer token briefly
 under `/run` for convergence and removes that temporary copy on exit. That temporary JWT is not the durable
 maintenance credential. When the operator explicitly requests a package maintenance key, the helper enables
-Open WebUI API-key support if needed, reuses the administrator's existing `sk-...` key when one already exists
-or creates one through `/api/v1/auths/api_key`, verifies it live, then stores only that real API key at the
-root-only package path. A legacy package-owned JWT at that path is not silently treated as a durable key and
+Open WebUI API-key support if needed. It verifies an existing protected key first.
+A signed-in session can create a key only after the key endpoint reports absence.
+Open WebUI 0.14 shows existing keys as hints. Supply the original protected file
+when a hint exists. Replacing a key in the UI invalidates other copies.
+A fresh administrator sign-in may be necessary for first creation. The key is
+verified before storage and after reading it back. A legacy package-owned JWT in the protected key file is not silently treated as a durable key and
 may be replaced only through the explicit save-key flow. Credential contents are never printed.
 A reported difference may be an intentional operator override; `status` does not
 reset it. Verbose status also renders effective nested `params.custom_params` for model/request
 policy and, when the pinned API exports it, reports the administrator-owned multi-model-chat
 permission without converging that permission.
 
-Open WebUI 0.13.3 still needs the version-scoped compatibility guard mounted read-only
+Open WebUI 0.14.3 still needs the version-scoped compatibility guard mounted read-only
 into the container. For the Tika 4 Markdown endpoint only, BC-250 rejects HTTP-success responses whose
 `tk:content` is missing, blank, or the literal upstream placeholder `<No text content found>`. The resulting
 processing failure explicitly says that no usable text was found and notes that the file may be empty,
 corrupted, image-only or unsupported; a textless/image-only file is not mislabeled as corruption. The same
 pinned-version shim makes duplicate-content rejection explicit: the content is already present in the
 Knowledge collection. Recoverable Tika extraction remains successful. The guard has been reviewed against
-the tagged Open WebUI 0.13.3 `TikaLoader` (`/tika/json/md`, `tk:content`) and must be revalidated or removed on the next pin change.
+the tagged Open WebUI 0.14.3 `TikaLoader` (`/tika/json/md`, `tk:content`) and must be revalidated or removed on the next pin change.
 A tagged-source inspection does not replace a Tika extraction DEVICE test.
 
 The projected runtime hook under `/var/lib/bc250-llm-server/openwebui-runtime/` is **RPM-owned runtime
 injection**, not mutable Open WebUI/operator state. Its source authority remains the packaged
 `config/openwebui/runtime/` tree; the `/var/lib` projection exists only because the file must be bind-mounted
-into the container. Source tests bind the compatibility contract to Open WebUI 0.13.3 and Tika 4.2.0-full so
+into the container. Source tests bind the compatibility contract to Open WebUI 0.14.3 and Tika 4.3.0-full so
 a dependency change requires explicit review instead of silently carrying the shim forward.
 
 Open WebUI is a Podman Quadlet. Its generated `open-webui.service` is transient and is not directly
@@ -109,15 +133,15 @@ environment variables:
 - the local task model and conservative task-generation toggles;
 - the RAG/Tika baseline and dedicated embedding endpoint `11437`;
 - persisted upload limits/extension allowlist;
-- local/offline application policy: Arena off, cloud OpenAI/direct connections,
+- local/offline application policy: Tether, cloud OpenAI, collaborative tasks,
   code execution/interpreter, memories and community sharing off;
 - package-owned BC-250 workspace model presets from the versioned
   `config/openwebui/models.json` payload;
-- active workspace overrides for the six production implementation models and
+- active workspace overrides for the five production implementation models and
   the dedicated task model. During pre-v1 testing these records are deliberately
   visible so operators can compare curated roles with raw implementations;
-- authenticated-read (`user:*:read`) grants on the eight active curated presets,
-  the seven package implementation/task overrides, and package-managed testing records
+- authenticated-read (`user:*:read`) grants on the seven active curated presets,
+  the six package implementation/task overrides, and package-managed testing records
   dynamically discovered on the normal main/task lanes.
 
 The operator owns users, credentials, custom prompts, unrelated workspace models,
@@ -128,9 +152,11 @@ sync and therefore does not remove operator-created models.
 Required model access is converged separately and additively: package desired state
 means that required grants must exist, not that the complete ACL must equal a package-owned
 set. Existing unrelated grants are retained, including historical grants on inactive records.
-The current pre-v1 testing policy keeps raw production/task implementations and ordinary-size
-experiments visible, while pressure-heavy large experimental profiles can be package-marked
-admin/testing-only. Provider allowlists alone are not treated as proof of the ordinary-user selector. On authenticated
+The development policy grants ordinary users read access to all active package-managed raw models
+discovered on main and task, including experimental and safety-ablated variants.
+Revisit wildcard grants before deployment. Retired entries remain excluded.
+
+Provider allowlists alone are not treated as proof of the ordinary-user selector. On authenticated
 apply/status, `bc250 advanced openwebui` also discovers the actual `11434`/`11435` Ollama inventories and
 creates or updates lightweight package-managed testing records. Discovery policy is declarative: an explicit
 `testing_model_policies` entry has highest precedence, package catalog/profile capability metadata is next,
@@ -143,12 +169,24 @@ the package wildcard `user:*:read` grant while preserving unrelated administrato
 Only records marked `bc250_managed=testing-discovery` are eligible for stale cleanup, and cleanup is
 limited to provider lanes successfully inspected during that run. A temporarily unavailable lane is
 therefore never interpreted as an empty lane. Administrator-created records and unrelated grants are
-preserved. This is a testing surface, not a promise that every raw model remains user-facing for v1.
+preserved. If an installed raw ID already belongs to an administrator-created record,
+apply and status warn and skip that ID. Import and access changes continue for the
+remaining managed records. Incomplete provider discovery still stops apply.
+
+Translation checks compare Swiss franc and euro notations, written DE/FR percentage
+units and ranges with shared units. The checks recognize `Schweizer Franken`,
+`SFr.`, `francs suisses` and percentage adjectives such as `5-prozentige`.
+They compare `Zwischen 5 und 10 %` with `Entre 5 % et 10 %` as a single range.
+In a date such as `Fr. 12. März`, the abbreviation denotes Friday.
+The checks normalize these forms internally and preserve the displayed wording. Changed currencies, extra amounts and
+swaps between recognized recipients still trigger withholding.
+
+This is a testing surface, not a promise that every raw model remains user-facing for v1.
 
 
-## Open WebUI 0.13.3 SOURCE settings audit (DEVICE pending)
+## Open WebUI 0.14.3 SOURCE settings audit (DEVICE pending)
 
-The 0.13.3 WIP retains the 0.12.5 BC-250 local/offline settings contract, adding explicit persisted disablement of Automations and Calendar. In addition to the
+The 0.14.3 WIP retains the 0.12.5 BC-250 local/offline settings contract, adding explicit persisted disablement of Automations, Calendar, Canvas and Artifacts. In addition to the
 persisted application policy above, the Quadlet explicitly disables administrator cross-user
 chat browsing and the in-product administrator export surface, OpenAI catch-all passthrough,
 upstream version checks, runtime pip installation from Function/Tool frontmatter, remote-code
@@ -157,14 +195,14 @@ integrations, realtime audio and web search. Authentication remains enabled. The
 bootstrap/runtime policy controls rather than a claim that an operating-system administrator is
 cryptographically isolated from local data.
 
-Open WebUI 0.12.5 introduced editable persisted embedding query/content prefixes; 0.13.3 needs an exact API read-back check. BC-250
+Open WebUI 0.12.5 introduced editable persisted embedding query/content prefixes; 0.14.3 needs an exact API read-back check. BC-250
 therefore owns `Query: ` and `Document: ` through the supported retrieval API as well as fresh-DB
 bootstrap environment values. The new embedding save buffer is pinned explicitly at the upstream
 `1000`-chunk default. Batch size remains `1`, asynchronous embedding remains off and concurrency
 remains `1` because the dedicated local Ollama embedding lane is intentionally serialized.
 
 The audit deliberately does **not** change administrator workspace-visibility semantics, disable
-the broader Analytics product, or enable `RAG_SYSTEM_CONTEXT`. Those choices affect operator/UI
+the broader Analytics product, or enable `RETRIEVAL_SYSTEM_CONTEXT`. Those choices affect operator/UI
 or prompt behavior beyond the dependency refresh and require separate product evidence rather
 than being inferred from a new upstream default.
 
@@ -205,21 +243,72 @@ metadata disables them. The package therefore makes the role boundary explicit:
 
 - `Office - Standard`, `Office - General / Higher Quality`, `Office - Advanced Structured`,
   `Office - Deep Reasoning` disable built-in tools and retain file context for user-provided tasks.
-  Both translation roles disable tools **and file context**: paste the full source text into the
-  message. The integrity filter cannot verify attached/RAG-retrieved chunks and refuses such input,
-  avoiding silent partial translation of a long document.
+- Both translation roles disable tools and file context. Paste one section per
+  message, up to 4,500 characters and 6,000 UTF-8 bytes. The filter refuses
+  visible attachment or retrieval context. Open WebUI can discard per-message
+  file references before the filter sees them, so a response cannot confirm
+  that an attachment was translated.
 - `Office - Documents / RAG` keeps built-in retrieval enabled, but disables unrelated chat-history,
   notes, web, automation and similar tool categories. Knowledge retrieval is therefore concentrated in
   the dedicated document role instead of being silently attempted by general chat roles.
-- raw/testing models are exposed according to package visibility policy; Qwen3.6 35B is retired from active candidates,
-  Qwen3.8 27B Unsloth and ISTA IQ3_S are admin/testing-only while IQ3_XXS remains the ordinary-user
-  deployability comparison; models may retain their own native/default
-  behavior unless a package-owned base override says otherwise.
+- Raw comparisons can use native provider defaults. Only the curated roles carry the
+  Office workflow guarantees. The new Qwen3.6 IQ2_XXS uses a distinct registration.
+- The container sets `ENABLE_PUBLIC_ACTIVE_USERS_COUNT=false` and
+  `ENABLE_EASTER_EGGS=true`. These process settings take effect on container recreation.
 
-The system prompts in the production Modelfiles remain authoritative for Standard, Documents,
-Advanced and Deep. Their Open WebUI presets intentionally do not add a second system prompt. The
-translation base Modelfile intentionally has no `SYSTEM`; its exact product contract is owned by the
-Open WebUI translation preset plus direction filter.
+In `0.21.0-1` each general Office preset starts with its complete Modelfile
+`SYSTEM` prompt, then adds the role instructions in `params.system`. Direct
+Ollama keeps the previous control. Open WebUI renders `{{CURRENT_DATE}}`.
+The preset prompt remains in place when a user or folder adds instructions.
+Correspondence defaults to plain text and Sie/vous unless the user prefers
+informal address. Rewriting preserves commitments and summaries flag missing
+owners and deadlines. Swiss spelling remains the default.
+
+Documents uses native Open WebUI preload and chat history. Earlier attachment IDs
+are unavailable to the inlet filter. The package leaves each question unchanged.
+For an ambiguous follow-up, name the document, revision or topic in the new question.
+The Office Quality completion filter applies only to Advanced and Advanced Structured.
+
+Within selected sources the preset prefers linked French translations for
+French queries and German originals for German or English. German originals
+govern conflicts. This is prompt guidance, not an access filter.
+
+Setup applies and checks `BYPASS_EMBEDDING_AND_RETRIEVAL=false`,
+`RAG_FULL_CONTEXT=false`, `RAG_FULL_TEXT_THRESHOLD=4096` and
+`RAG_FULL_TEXT_THRESHOLD_TYPE=token`. Small attachments may still be supplied
+in full. Use sufficiently long documents to evaluate ranked retrieval.
+
+Model and folder Knowledge still depend on native tool calls. The preset
+instructs the model to respect requested scope, search before claiming a
+Knowledge fact, verify the revision, cite evidence and treat sources as data.
+
+The translation base Modelfile intentionally has no `SYSTEM`; its exact product contract
+is owned by the Open WebUI translation preset plus direction filter.
+
+**Text-only appliance.** Voice and image features are not used. The package pins
+`system_model.voice.prompt.enable`, `image_generation.enable` and `images.edit.enable` to `false` (bootstrap
+environment and persisted desired state), and every static preset declares `vision: false`, so
+the web interface does not offer image attachments for the text-only models. Open WebUI 0.14.3
+enforces this in the web interface only: a direct `/api/chat/completions` request with an image
+part is still forwarded to Ollama (observed 2026-11-11 in the off-device Open WebUI simulation), so
+API clients must not rely on it. OCR specialist models keep their own vision capability.
+
+**User-facing wording.** Curated preset descriptions are short German / French usage hints; the
+sampler and residency policy behind each role is documented here and in `MODELS.md`, not in the
+model picker. Translation attachment refusals and the integrity "withheld" notice are shown in
+German and French; the withheld notice keeps its English first sentence because the benchmark
+recognizes withheld output by it.
+
+**Interface defaults (from 0.20.0-7).** Pinned in the bootstrap environment and persisted desired
+state: German interface for new accounts (`ui.default_locale=de-DE`; Open WebUI 0.14.3 ships only
+`de-DE`, `fr-FR` and `fr-CA`, and its German strings use ß; the UI locale does not affect model
+output), new chats start on Office - Standard (`ui.default_models`), no starter prompt suggestions
+(`ui.prompt_suggestions=[]`), Notes and user status off, context compaction off (it would insert a
+summary system message). Admin analytics is off through `ENABLE_ADMIN_ANALYTICS=false`, which Open
+WebUI reads only at start. `USER_PERMISSIONS_CHAT_STT/TTS/CALL=false` hides the speech and call
+buttons on **fresh** installs only; on an existing appliance switch them off once under Admin →
+Users → Default permissions, because user permissions stay operator-owned. Every `bc250 advanced
+openwebui apply` restores the pinned values.
 
 ## OpenAI-style API compatibility boundary
 
@@ -251,8 +340,6 @@ need to understand quantization names or runtime lanes for ordinary work.
 - **Documents**: answers grounded in reviewed local Knowledge/RAG.
 - **Translation DE → FR / FR → DE**: explicit direction-controlled translation with
   fail-closed semantic delivery checks.
-- **Generalist**: broader 0.20.0 candidate for general office work; still under
-  exact-RPM DEVICE qualification.
 - **General / Higher Quality (Advanced)**: Qwen reasoning role for harder tasks; current
   reliability-tail review is still open, so prefer Standard when extra reasoning is not needed.
 - **Advanced Structured**: same Qwen base with a separate non-thinking policy for concise,
@@ -260,6 +347,18 @@ need to understand quantization names or runtime lanes for ordinary work.
 - **Deep Reasoning**: highest-cost reasoning path; use only when its latency/memory cost is justified.
 
 ## Package model presets
+
+The browser accepts up to five files across a chat. See [upload limits](RAG.md#upload-resource-limits)
+for older chats and the smaller Deep context. The Office presets request
+`num_keep=1024` for Documents and `512` for the other six roles through
+`params.custom_params`. This retains a longer prefix under truncation.
+It does not enlarge the context or preserve all evidence.
+
+Standard, Documents and both Translation roles omit `think`. The provider may
+generate reasoning and consume part of the output budget. Verbose status shows
+`think=omitted (provider default)` for these roles. Translation retains its
+2,048-token limit and completion checks. Retrieval context remains per request
+with `RETRIEVAL_SYSTEM_CONTEXT=false`.
 
 `bc250 advanced openwebui` imports package-owned workspace presets:
 
@@ -269,7 +368,6 @@ need to understand quantization names or runtime lanes for ordinary work.
 | Office – Documents | `prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl` | active |
 | Office – Translation DE → FR | `prod-translate-gemma4-sub-e4b-17s-q4-k-xl` | active |
 | Office – Translation FR → DE | `prod-translate-gemma4-sub-e4b-17s-q4-k-xl` | active |
-| Office – Generalist | `prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k` | 0.20.0 candidate; interim DEVICE convergence passed |
 | Office – General / Higher Quality | `prod-qwen35-9b-unsloth-q6-k` | active |
 | Office – Advanced Structured | `prod-qwen35-9b-unsloth-q6-k` | active |
 | Office – Deep Reasoning | `prod-gpt-oss20b-ggml-org-mxfp4` | active |
@@ -284,23 +382,30 @@ DEVICE intervention batches passed 14/14, but interim repeated DEVICE testing la
 broader reasoning-tail/latency family. Keep that policy as the comparison control while the long
 reliability soak is reviewed rather than treating the intervention as fully closed. Advanced
 Structured remains a distinct `think=false`, `presence_penalty=0.0` contract and has not shown the
-same tail family. Office - Generalist is a separate community-Nemotron candidate and does not
-silently replace Advanced.
+same tail family. The former Office - Generalist (community Nemotron) became an experiment in
+`0.20.0-7` (DEC-059) and is visible during development.
 
-The two active Translate-Gemma roles reproduce the selected Stage-2E product contract.
-Both use the exact installed `openwebui/prompts/translation-explicit-direction-v1.txt`
-prompt, `max_tokens=2048`, and leave `think` unspecified. The package-owned non-global
-`bc250_translation_direction` Filter prepends only the tested DE→FR or FR→DE wrapper to
-the current text user message. Its post-generation `outlet()` performs the bounded modality/literal
-integrity check. The literal check also compares calendar dates, minute-bearing clock times and the
-remaining plain numbers (article numbers, durations, counts, amounts without a currency code) as
-multisets. It accepts equivalent DE/FR renderings such as `14.30 Uhr`/`14h30`, `1. Juli`/`1er juillet`,
-`15. Jan. 2027`/`15 janvier 2027` and `1'200`/`1200`. A number written out in words in one language is
-withheld conservatively. The filter cannot see the model's finish reason, so a length-truncated
-translation is detected only by the benchmark path, not at runtime. DEVICE closure now confirms end-to-end withholding for recommendation→obligation,
-negated-recommendation/temporal-polarity loss, and prohibition→no-obligation weakening. Package qualification follows direct `/api/chat/completions` with
-`/api/chat/completed` before scoring the final assistant message, because tagged Open WebUI releases
-do not rewrite the direct completion HTTP response with outlet-filter changes.
+The two Translate-Gemma roles retain the Stage-2E direction prompt in
+`openwebui/prompts/translation-explicit-direction-v1.txt`, greedy generation
+and `max_tokens=2048`. Each request keeps system instructions and the latest
+pasted text. File uploads, file preload, tools and response streaming are off.
+For long documents use sections of at most 4,500 characters and 6,000 UTF-8
+bytes. These are conservative input limits, not a token guarantee.
+
+The `bc250_translation_direction` outlet requires `finish_reason=stop` and
+withholds empty, contradictory or budget-exhausted responses. It checks
+modality, dates, times, numeric values, identifiers, added amounts and
+unambiguous named currency associations. Currency checks distinguish
+millions and billions, including `CHF 2 Mio.` and `2 millions de francs`.
+The filter compares the order and polarity of recognized duties, permissions,
+prohibitions and recommendations. It accepts equivalent expressions such as
+`ist zu bezahlen` and `doit être payé`. If a check fails, the outlet withholds
+the translation in both `content` and the rendered `output` message. It logs
+the error class without document text. The checks are heuristic. Review
+obligations and exceptions against the original before relying on a translation.
+FR→DE converts ß/ẞ to ss/SS after the checks.
+The raw HTTP completion can precede this step. Package qualification follows
+`/api/chat/completions` with `/api/chat/completed` and compares both fields.
 
 `bc250 install` now ensures the base model behind every active package-owned Open WebUI
 role before applying desired state, including the production Translate-Gemma role. Manual
@@ -322,13 +427,11 @@ and token contents must not be printed or collected in support/revalidation evid
 The former LFM comparison translator is retired from active discovery and no longer has an Open WebUI
 preset. Its source Modelfile remains only in the retired source set as historical comparison evidence.
 
-The Qwen3.5 general Advanced preset carries `think=true` and `max_tokens=6144`; the explicit
-`Office - Advanced Structured` preset uses the same base model, 6144-token ceiling and sampler set with
-only `think=false`. This is intentionally visible product policy rather than prompt-based automatic switching.
-Strict machine-consumed Advanced extraction should use the Structured preset; normal reasoning stays on
-General / Higher Quality. Open WebUI 0.12.5 retains the package-owned stored/request parameter path,
-including `think` at the Ollama root and `max_tokens` as `options.num_predict`; no package patch to generic
-`payload.py` is required.
+General / Higher Quality retains reasoning and the 6144-token ceiling.
+Structured uses the same base with thinking off, no presence penalty and
+separate instructions for schema fidelity and missing values. Both Office
+presets replace empty, truncated or budget-exhausted replies with a bilingual
+retry notice when the outlet runs. No automatic retry is issued.
 
 For other strict structured workflows, use explicit request parameters rather than a global model change:
 
@@ -342,10 +445,22 @@ For other strict structured workflows, use explicit request parameters rather th
 
 Do not infer structured intent by matching prompt text such as `return JSON`, and do not disable reasoning globally.
 
-Deep Reasoning now uses package-owned `keep_alive=2m`. Before either the curated Deep role or the raw
+Office Deep requests `think=medium`. Both Deep entries use `keep_alive=2m`.
+Before evicting models, Deep checks read access and the extracted text of up to
+three files with a combined limit of 30,000 characters. For stored files, Deep
+discards any browser-supplied copy so Open WebUI reads the stored text by ID.
+Temporary chats supply text directly. The same file and character limits apply.
+Readable attachments within the limit enter full-text mode automatically.
+The browser's full-text switch cannot override the limit. Missing or empty
+extractions and larger inputs are refused. Use Documents for indexed retrieval
+or paste short extracts. The character limit cannot guarantee that a long
+conversation fits the 16K context. Lane eviction runs in a worker thread.
+The guard checks both Deep entries before eviction. No request is automatically forwarded. Before either the curated Deep role or the raw
 GPT-OSS implementation is admitted, the `bc250_deep_residency` filter inspects the dedicated embedding
 and task Ollama lanes through `host.containers.internal`, unloads any resident model through its model API,
-and verifies `/api/ps` is empty. If that absence cannot be established, the Deep request is failed/deferred.
+and verifies `/api/ps` is empty. Ollama finishes a running title, tag or search request before it unloads the
+model, so the filter polls for up to 20 seconds per lane after requesting unload. If that absence cannot be established, the Deep request is
+failed/deferred and the message asks the user to send it again.
 This is a narrow pre-Deep residency rule, not a generic scheduler; services are not restarted. Standard and
 Advanced keep their existing residency behavior. The GPT-OSS Modelfile also carries an accuracy-first factual
 fallback: when reliable recall is insufficient, it should return fewer items and state uncertainty instead of
@@ -361,9 +476,9 @@ task-lfm25-1.2b-instruct-liquidai-q6-k:latest
 ```
 
 and keeps title/tag generation on while follow-up, autocomplete, search-query and
-retrieval-query generation remain off. `TASK_MODEL_PARAMS` stays `{}` so Open
-WebUI v0.12.5 retains upstream ownership of unreviewed task behavior. The helper first reads the
-complete v0.12.5 task configuration and then updates only reviewed fields, preserving new/unowned fields. Those
+retrieval-query generation remain off. `SYSTEM_MODEL_PARAMS` stays `{}` so Open
+WebUI controls unspecified sampling behavior. The helper reads the full 0.14.3
+system model configuration and updates only the reviewed fields. Those
 reviewed fields now include package-owned title, tag and retrieval-query prompt
 templates so live Open WebUI and direct task qualification share one prompt policy. The
 0.11.3-0.3 tag prompt keeps broad themes and specific subtopics in one `tags` array and
@@ -381,7 +496,7 @@ office/PDF extraction after this major Tika refresh. Exact-device testing with g
 
 Dedicated repeated title/tag testing (single-model and Advanced+Deep chats) also persisted titles and tags reliably with task-lane activity and clean cleanup. The earlier isolated missing-tags event is closed unless reproduced by a future release; task-lane topology and title/tag configuration remain unchanged.
 
-`RAG_SYSTEM_CONTEXT=false` remains the packaged default pending promotion evidence
+`RETRIEVAL_SYSTEM_CONTEXT=false` remains the packaged default pending promotion evidence
 from repeated-turn RAG acceptance on the real appliance. Likewise keep
 `CHUNK_MIN_SIZE_TARGET=0` and embedding batch size 1 until measured on the real
 corpus.
@@ -398,20 +513,18 @@ values and does not choose among candidates.
 ## Local/offline application baseline
 
 The Quadlet keeps authentication enabled and supplies conservative bootstrap
-defaults. `bc250 advanced openwebui` also owns the persisted values for Arena,
-cloud OpenAI access, community sharing, direct browser connections, code
-execution/interpreter and memories so a later database-side admin change is
-visible as drift and is reconverged on apply. Arena is disabled rather than
-maintaining a separate Arena model pool because the product surface is the
-curated office-role set.
+defaults. The persisted settings cover OpenAI, Tether, tasks, video generation,
+programmatic tool calling, code execution, memory and community sharing.
+Open WebUI migrated Arena configurations to routers. BC-250 leaves operator
+routers alone and no longer writes an Arena setting.
 
 The Quadlet additionally sets:
 
 ```text
 OFFLINE_MODE=true
 HF_HUB_OFFLINE=1
-RAG_EMBEDDING_MODEL_AUTO_UPDATE=false
-RAG_RERANKING_MODEL_AUTO_UPDATE=false
+EMBEDDING_MODEL_AUTO_UPDATE=false
+RERANKING_MODEL_AUTO_UPDATE=false
 WHISPER_MODEL_AUTO_UPDATE=false
 ```
 
@@ -427,29 +540,33 @@ supported API setup/drift workflow are therefore authoritative for package-owned
 application state; the Quadlet is limited to process bootstrap/runtime controls.
 The package provides two distinct backup classes. Scheduled `bc250 maintenance` config and
 identity/user backups remain scoped recovery artifacts and are not complete RAG backups. For an
-Open WebUI version migration with an existing database—including the current 0.12.5 transition and earlier 0.12.x schema-bearing upgrades—RPM `%pre` records structured previous-version provenance before stopping the old runtime. A version observed from the live API is `proven`; a previously preserved proven runtime capture remains proven across an interrupted package transaction; the still-installed old RPM `runtime.env` is only an `old-package-hint`. An unproven package hint is useful for diagnostics but can never prove that the persistent database successfully crossed that runtime-version boundary, and equality between such a hint and the new target never suppresses the conservative rollback snapshot. Legacy plain 1.13 captures are also treated as unproven because their original evidence source is ambiguous. RPM `%pre` then unconditionally requests `open-webui.service` stop, proves `ActiveState=inactive`, and removes its boot-enablement drop-in before the new Quadlet payload can become restart-eligible. The guided installer names a versioned snapshot only from proven evidence; otherwise it uses `unknown` and reports the hint separately. The capture is removed only after the rollback archive and checksum have been verified. The guided installer then creates a stopped-state, SQLite-integrity-checked archive of the complete
+Open WebUI version migration with an existing database—including the 0.14.3 chat-history migration—RPM `%pre` records structured previous-version provenance before stopping the old runtime. A version observed from the live API is `proven`; a previously preserved proven runtime capture remains proven across an interrupted package transaction; the still-installed old RPM `runtime.env` is only an `old-package-hint`. An unproven package hint is useful for diagnostics but can never prove that the persistent database successfully crossed that runtime-version boundary, and equality between such a hint and the new target never suppresses the conservative rollback snapshot. Legacy plain 1.13 captures are also treated as unproven because their original evidence source is ambiguous. RPM `%pre` then unconditionally requests `open-webui.service` stop, proves `ActiveState=inactive`, and removes its boot-enablement drop-in before the new Quadlet payload can become restart-eligible. The guided installer names a versioned snapshot only from proven evidence; otherwise it uses `unknown` and reports the hint separately. The capture is removed only after the rollback archive and checksum have been verified. The guided installer then creates a stopped-state, SQLite-integrity-checked archive of the complete
 `/var/lib/open-webui` persistent tree, validates archive members, writes a SHA-256 sidecar and only
 then allows the newly pinned image to start. That rollback snapshot is migration safety, not a
 replacement for the normal retention policy. The archive preserves numeric ownership, ACLs and
 xattrs; the supported restore sequence is documented in [`OPERATIONS.md`](OPERATIONS.md).
 
 For a later Open WebUI update, smoke-test normal chat, title/tag tasks, document
-upload/extraction, embedding/retrieval, the eight active package presets and an
+upload/extraction, embedding/retrieval, the seven active package presets and an
 authenticated `bc250 advanced openwebui status` before changing the pin.
 
 ## Deferred candidates
 
 Keep these as explicit benchmark candidates, not packaged defaults:
 
-- `RAG_SYSTEM_CONTEXT=true` repeated-turn quality/cache A/B;
+- `RETRIEVAL_SYSTEM_CONTEXT=true` repeated-turn quality/cache A/B;
 - larger embedding batches;
 - nonzero `CHUNK_MIN_SIZE_TARGET`;
 - any additional Open WebUI tools/subagent fan-out that would increase model
   concurrency or memory pressure.
 
-### New Open WebUI 0.13.3 scheduled features (SOURCE selected; DEVICE pending)
+### Disabled features on Open WebUI 0.14.3
 
-Automations and Calendar are disabled at container startup **and** converged to `automations.enable=false` and `calendar.enable=false` through the authenticated application desired-state import. Upstream enables both by default; Open WebUI ConfigVar settings persist in the database, so container environment flags alone are insufficient on an upgraded appliance. BC-250 has not qualified scheduled or model-driven tasks. After migration verify the authenticated status has no desired-state drift and that neither API/tool is available. Do not globally turn off Open WebUI persistent configuration to force an environment value: that would affect operator-owned settings.
+The container disables Automations, Calendar, Canvas and Artifacts. Authenticated
+setup also sets `automations.enable`, `calendar.enable`, `canvas.enable` and
+`artifacts.enable` to false because saved settings can override startup defaults.
+After setup, check `sudo bc250 advanced openwebui status --verbose` for drift.
+Keep persistent configuration enabled to preserve operator-owned settings.
 
 ### Two private, opt-in DE/FR Documents/RAG testing choices (0.20.0-6)
 
@@ -468,11 +585,27 @@ collection through the model editor and confirm the actual tool calls from a
 fresh chat. Verify DE and FR independently, including final answer language
 and real citations. This remains testing-only, not a quality promotion.
 
-The prior Open WebUI 0.12.5 Block 33 r1 observed a **translation-role API
-attachment rejection failure** for `messages[].files` with a temporary
-`process=false` upload. It did **not** prove file contents reached the model.
-Source `Filter.inlet` rejects visible `files`/`sources` references and role
-metadata disables file context, but an API may normalize/drop these fields
-before the filter executes. Device tests on 0.13.3 must independently verify
-filter installation/invocation, real API and browser attachment paths, cleanup
-and text-only recovery; do not claim this fixed merely from the version bump.
+**Translation attachment contract (C3).** Translation accepts pasted text only.
+DEVICE testing on `0.20.0-5` (Open WebUI 0.12.5) and `0.20.0-6` (0.13.3) showed
+that an API request carrying `messages[].files` is answered instead of refused,
+while top-level `files`/`sources` and browser attachments are refused with the
+BC-250 message. Root cause (upstream Open WebUI 0.13.3 source): before any filter
+inlet runs, `process_chat_payload()` → `process_messages_with_output()` removes
+`files` from every message. On that API path the reference is **discarded and
+never reaches the model**; only the pasted text is translated. The inlet therefore
+also refuses the two surfaces that do survive normalization: request
+`__metadata__["files"]` and an `<attached_files>` block that Open WebUI replays at
+the start of user text for saved chats with built-in tools (the translation roles
+disable `builtin_tools`, so this is defence in depth). A per-message API
+attachment is a documented, non-leaking limitation: it is ignored rather than
+refused. Do not hot-patch the container to change this.
+
+**Stopped translations (D7).** The candidate disables streaming on both
+translation presets. A cancellation that bypasses the outlet cannot be checked.
+Discard any interrupted response. Historical observation follows.
+
+When a user presses Stop, Open WebUI 0.13.3 saves
+the partial stream as finished and skips filter outlets, so the BC-250 integrity
+check cannot run and no "incomplete" marker is shown. A stopped translation is
+partial by definition and unchecked; regenerate it before use. This is a known
+upstream limitation, not a filter defect.

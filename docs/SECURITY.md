@@ -128,4 +128,6 @@ temporary administrator credential for one invocation, while `init`/package auto
 the protected root-only credential documented above. Neither mechanism changes the network boundary.
 Agent/coding mode is exclusive and the agent service remains disabled at boot.
 
-`0.20.0-6` SOURCE runtime: Open WebUI 0.13.3 defaults Automations and Calendar to enabled. Both are disabled in the Quadlet and in package-owned persisted `application` desired state (`automations.enable` and `calendar.enable`). Validate the effective controls on DEVICE before promoting the runtime.
+The `0.21.0-1` candidate disables Canvas and Artifacts alongside Automations and Calendar in both the container and persisted Open WebUI settings. Applying the package baseline resets all four to disabled.
+
+`0.20.0-6` runtime (DEVICE-accepted, effective controls verified): Open WebUI 0.13.3 defaults Automations and Calendar to enabled. Both are disabled in the Quadlet and in package-owned persisted `application` desired state (`automations.enable` and `calendar.enable`). Validate the effective controls on DEVICE before promoting the runtime.
