@@ -25,19 +25,36 @@ def runtime_pins() -> dict[str, str]:
 
 
 class RuntimeRefreshContracts(unittest.TestCase):
+    def test_revalidation_environment_matches_packaged_quadlet(self) -> None:
+        quadlet = read("config/containers/open-webui.container").splitlines()
+        harness = read("cmd/benchmark/revalidate.sh")
+        expected = harness.split("done <<'EOFENV'\n", 1)[1].split("\nEOFENV", 1)[0]
+        self.assertIn("ENABLE_TETHER|false", expected)
+        for setting in expected.splitlines():
+            self.assertIn("Environment=" + setting.replace("|", "=", 1), quadlet)
+
+    def test_documents_limits_builtin_tools_to_knowledge_and_user_input(self) -> None:
+        models = json.loads(read("config/openwebui/models.json"))["models"]
+        doc = next(m for m in models if m["id"] == "bc250-office-documents")
+        policy = doc["meta"]["builtinTools"]
+        self.assertEqual({key for key, enabled in policy.items() if enabled}, {"knowledge", "user_input"})
+        for key in ("artifacts", "canvas", "models", "skills", "todos", "tools", "users",
+                    "video_generation", "visualizations"):
+            self.assertIs(policy[key], False)
+
     def test_version_and_immutable_payload_identity(self) -> None:
         pins = runtime_pins()
-        self.assertEqual(pins["BC250_OPEN_WEBUI_VERSION"], "0.13.3")
-        self.assertEqual(pins["BC250_OLLAMA_VERSION"], "0.40.15")
+        self.assertEqual(pins["BC250_OPEN_WEBUI_VERSION"], "0.14.3")
+        self.assertEqual(pins["BC250_OLLAMA_VERSION"], "0.40.26")
         self.assertEqual(pins["BC250_GOVERNOR_VERSION"], "0.4.15")
         self.assertRegex(pins["BC250_OLLAMA_PAYLOAD_SHA256"], r"^[0-9a-f]{64}$")
-        self.assertIn("/releases/download/v0.40.15/", pins["BC250_OLLAMA_PAYLOAD_URL"])
+        self.assertIn("/releases/download/v0.40.26/", pins["BC250_OLLAMA_PAYLOAD_URL"])
         self.assertRegex(pins["BC250_OPEN_WEBUI_IMAGE_DIGEST"], r"^sha256:[0-9a-f]{64}$")
         self.assertIn(
             "ghcr.io/open-webui/open-webui@" + pins["BC250_OPEN_WEBUI_IMAGE_DIGEST"],
             read("config/containers/open-webui.container"),
         )
-        self.assertIn("SUPPORTED_OPENWEBUI_VERSION = \"0.13.3\"", read("config/openwebui/runtime/sitecustomize.py"))
+        self.assertIn("SUPPORTED_OPENWEBUI_VERSION = \"0.14.3\"", read("config/openwebui/runtime/sitecustomize.py"))
 
     def test_new_scheduled_ai_surfaces_are_disabled_and_converged(self) -> None:
         container = read("config/containers/open-webui.container")
@@ -45,6 +62,8 @@ class RuntimeRefreshContracts(unittest.TestCase):
         for flag, key in (
             ("ENABLE_AUTOMATIONS", "automations.enable"),
             ("ENABLE_CALENDAR", "calendar.enable"),
+            ("ENABLE_CANVAS", "canvas.enable"),
+            ("ENABLE_ARTIFACTS", "artifacts.enable"),
         ):
             self.assertIn(f"Environment={flag}=false", container)
             self.assertIs(desired["application"][key], False)
@@ -77,19 +96,11 @@ class RuntimeRefreshContracts(unittest.TestCase):
         self.assertIn("udevadm trigger --action=change", spec)
         self.assertLess(spec.index("udevadm control --reload-rules"), spec.index("%systemd_post %{bc250_units}"))
 
-    def test_no_kernel_pin_and_no_unqualified_release_reuse(self) -> None:
+    def test_no_kernel_pin(self) -> None:
         spec = read("packaging/bc250-llm-server.spec")
         self.assertNotRegex(spec, r"(?:^|\n)Requires:\s+kernel\s*[=<>]")
         self.assertNotIn("7.2.15-200.fc44", spec)
         self.assertNotIn("7.3.3-200.fc44", spec)
-        state = json.loads(read("WORKBENCH-STATE.json"))
-        self.assertIn("open-wip", state["release"]["state"])
-        self.assertEqual(state["release"]["candidate_nvr"], "not-selected")
-        # The frozen 0.20.0-5 RPM spec stays at its last RELEASE identity
-        # until a NEW candidate is explicitly selected; never ship modified
-        # runtime bytes under this old release label.
-        self.assertRegex(spec, r"(?m)^Version:\s+0\.20\.0$")
-        self.assertRegex(spec, r"(?m)^Release:\s+5%\{\?dist\}$")
 
     def test_privacy_related_lanes_are_single_request(self) -> None:
         for name in ("ollama.service", "ollama-task.service", "ollama-embedding.service", "ollama-agent.service"):

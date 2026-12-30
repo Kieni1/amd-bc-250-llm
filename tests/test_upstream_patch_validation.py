@@ -21,6 +21,16 @@ class UpstreamPatchContractTests(unittest.TestCase):
         )
         checks.validate_notice_revision(ROOT, str(pin["commit"]))
 
+    def test_governor_notice_matches_runtime_pin(self):
+        pins = dict(
+            line.split("=", 1)
+            for line in (ROOT / "config/runtime.env").read_text(encoding="utf-8").splitlines()
+            if line.startswith("BC250_GOVERNOR_")
+        )
+        notice = (ROOT / "licenses/THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        self.assertIn(f"release `v{pins['BC250_GOVERNOR_VERSION']}`, commit", notice)
+        self.assertIn(f"`{pins['BC250_GOVERNOR_COMMIT']}`", notice)
+
     def test_stale_notice_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
