@@ -6,8 +6,8 @@ Wants=network-online.target
 
 [Container]
 ContainerName=tika
-# 4.2.0-full, pinned OCI index digest.
-Image=docker.io/apache/tika@sha256:4774eaac44f86cdf648ae7b5a367016eaf6f9052adec31e5cff07cff1a0c6e24
+# 4.3.0-full, pinned linux/amd64 manifest digest.
+Image=docker.io/apache/tika@sha256:877baa00c9d3af6106224467c7c3e15a11a676ec0c81681edf9fd6d54c400e7e
 Network=llm.network
 NetworkAlias=tika
 Memory=1g

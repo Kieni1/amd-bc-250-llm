@@ -7,13 +7,13 @@ Wants=network-online.target tika.service
 
 [Container]
 ContainerName=open-webui
-# v0.13.3, pinned OCI index digest.
-Image=ghcr.io/open-webui/open-webui@sha256:46b59158e6558eeb980bc828e0f1b30238ad24d82ed84d5e5eda1dab2a082f14
+# v0.14.3, pinned OCI index digest.
+Image=ghcr.io/open-webui/open-webui@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
 Network=llm.network
 NetworkAlias=open-webui
 PublishPort=127.0.0.1:3000:8080
 Volume=/var/lib/open-webui:/app/backend/data:Z,U
-# BC-250 compatibility guard for the pinned Open WebUI 0.13.3/Tika 4 loader.
+# BC-250 compatibility guard for the pinned Open WebUI 0.14.3/Tika 4 loader.
 # Keep the upstream image immutable; the guard only rejects semantically empty
 # Tika extraction responses that upstream would otherwise store as placeholder text.
 Volume=/var/lib/bc250-llm-server/openwebui-runtime:/opt/bc250-openwebui-shim:ro,Z
@@ -36,29 +36,50 @@ Environment=ENABLE_ADMIN_EXPORT=false
 Environment=ENABLE_VERSION_UPDATE_CHECK=false
 Environment=OFFLINE_MODE=true
 Environment=HF_HUB_OFFLINE=1
-Environment=RAG_EMBEDDING_MODEL_AUTO_UPDATE=false
-Environment=RAG_RERANKING_MODEL_AUTO_UPDATE=false
-Environment=RAG_EMBEDDING_MODEL_TRUST_REMOTE_CODE=false
-Environment=RAG_RERANKING_MODEL_TRUST_REMOTE_CODE=false
+Environment=EMBEDDING_MODEL_AUTO_UPDATE=false
+Environment=RERANKING_MODEL_AUTO_UPDATE=false
+Environment=EMBEDDING_MODEL_TRUST_REMOTE_CODE=false
+Environment=RERANKING_MODEL_TRUST_REMOTE_CODE=false
 Environment=WHISPER_MODEL_AUTO_UPDATE=false
 Environment=ENABLE_COMMUNITY_SHARING=false
 Environment=ENABLE_CODE_EXECUTION=false
 Environment=ENABLE_CODE_INTERPRETER=false
 Environment=ENABLE_MEMORIES=false
-Environment=ENABLE_DIRECT_CONNECTIONS=false
-# Open WebUI 0.13 retains network/tool/agent surfaces. Keep them explicit and
+Environment=ENABLE_TETHER=false
+# Open WebUI 0.14 retains network/tool/agent surfaces. Keep them explicit and
 # fail-closed until the appliance deliberately adopts and qualifies them.
-Environment=ENABLE_DIRECT_INTEGRATIONS=false
+Environment=ENABLE_KB_EXEC=false
+Environment=ENABLE_TOOLS=false
+Environment=ENABLE_TASKS=false
+Environment=ENABLE_VIDEO_GENERATION=false
+Environment=ENABLE_PROGRAMMATIC_TOOL_CALLING=false
 Environment=ENABLE_TOOL_SERVERS=false
 Environment=ENABLE_TOOL_SEARCH=false
 Environment=ENABLE_CHANNELS=false
 Environment=ENABLE_ENCRYPTED_CHANNELS=false
 Environment=ENABLE_APPS=false
 Environment=ENABLE_SUBAGENTS=false
-# 0.13.3 introduces default-on scheduled/AI event surfaces; package does not qualify them.
+# Keep system-model generation separate from user tasks and automation.
 Environment=ENABLE_AUTOMATIONS=false
 Environment=ENABLE_CALENDAR=false
+Environment=ENABLE_CANVAS=false
+Environment=ENABLE_ARTIFACTS=false
 Environment=AUDIO_REALTIME_ENABLED=false
+Environment=ENABLE_VOICE_MODE_PROMPT=false
+Environment=ENABLE_IMAGE_GENERATION=false
+Environment=ENABLE_IMAGE_EDIT=false
+Environment=ENABLE_CONTEXT_COMPACTION=false
+Environment=ENABLE_NOTES=false
+Environment=ENABLE_USER_STATUS=false
+Environment=ENABLE_PUBLIC_ACTIVE_USERS_COUNT=false
+Environment=ENABLE_EASTER_EGGS=true
+Environment=ENABLE_ADMIN_ANALYTICS=false
+Environment=DEFAULT_LOCALE=de-DE
+Environment=DEFAULT_MODELS=bc250-office-standard
+Environment=DEFAULT_PROMPT_SUGGESTIONS=[]
+Environment=USER_PERMISSIONS_CHAT_STT=false
+Environment=USER_PERMISSIONS_CHAT_TTS=false
+Environment=USER_PERMISSIONS_CHAT_CALL=false
 Environment=ENABLE_WEB_SEARCH=false
 Environment=ENABLE_GOOGLE_DRIVE_INTEGRATION=false
 Environment=ENABLE_ONEDRIVE_INTEGRATION=false
@@ -67,14 +88,14 @@ Environment=ENABLE_PIP_INSTALL_FRONTMATTER_REQUIREMENTS=false
 # Bootstrap defaults for upload/residency controls. Upload limits/extensions are
 # also converged as persisted Open WebUI desired state; the environment values
 # keep a fresh database conservative before the authenticated setup pass.
-Environment=RAG_FILE_MAX_SIZE=128
-Environment=RAG_FILE_MAX_COUNT=20
-Environment="RAG_ALLOWED_FILE_EXTENSIONS=pdf,txt,md,csv,tsv,doc,docx,xls,xlsx,ppt,pptx,odt,ods,odp,rtf,html,htm,xml,json,epub"
+Environment=FILE_MAX_SIZE=128
+Environment=FILE_MAX_COUNT=5
+Environment="ALLOWED_FILE_EXTENSIONS=pdf,txt,md,csv,tsv,doc,docx,xls,xlsx,ppt,pptx,odt,ods,odp,rtf,html,htm,xml,json,epub"
 Environment=TIKA_SERVER_VERSION=4
-Environment=RAG_SYSTEM_CONTEXT=false
-Environment=RAG_EMBEDDING_BUFFER_SIZE=1000
-Environment="RAG_EMBEDDING_QUERY_PREFIX=Query: "
-Environment="RAG_EMBEDDING_CONTENT_PREFIX=Document: "
+Environment=RETRIEVAL_SYSTEM_CONTEXT=false
+Environment=EMBEDDING_BUFFER_SIZE=1000
+Environment="EMBEDDING_QUERY_PREFIX=Query: "
+Environment="EMBEDDING_CONTENT_PREFIX=Document: "
 Environment=ENABLE_KNOWLEDGE_FILE_RETENTION=false
 Environment=SCARF_NO_ANALYTICS=true
 Environment=DO_NOT_TRACK=true
