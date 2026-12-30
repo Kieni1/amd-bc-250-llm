@@ -67,22 +67,19 @@ PARAM_REGEX='^(amdgpu\.gttsize|ttm\.pages_limit|ttm\.page_pool_size|amdgpu\.ppfe
 # overrides; candidate selection belongs exclusively to bc250 advanced benchmark.
 readonly E2B_MODEL=prod-gemma4-e2b-unsloth-qat-ud-q4-k-xl
 readonly E4B_MODEL=prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl
-readonly GENERALIST_MODEL=prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k
 readonly TRANSLATION_ROLE_MODEL=prod-translate-gemma4-sub-e4b-17s-q4-k-xl
 readonly QWEN_MODEL=prod-qwen35-9b-unsloth-q6-k
 readonly GPT_OSS_MODEL=prod-gpt-oss20b-ggml-org-mxfp4
 readonly EMBED_MODEL=embed-jina-v5-small-retrieval-q4-k-m
-readonly TASK_MODEL=task-lfm25-1.2b-instruct-liquidai-q6-k
+readonly SYSTEM_MODEL=task-lfm25-1.2b-instruct-liquidai-q6-k
 readonly AGENT_MODEL=agentic-ornith15-9b-ornith-q5-k-m
 readonly OWUI_RAG_MODEL=bc250-office-documents
 readonly -a PACKAGE_PROD_MODELS=(
-  "$E2B_MODEL" "$E4B_MODEL" "$GENERALIST_MODEL" "$TRANSLATION_ROLE_MODEL" "$QWEN_MODEL" "$GPT_OSS_MODEL"
+  "$E2B_MODEL" "$E4B_MODEL" "$TRANSLATION_ROLE_MODEL" "$QWEN_MODEL" "$GPT_OSS_MODEL"
 )
 # GPT-OSS receives its deeper performance/resource qualification in the dedicated
 # GPT-OSS/Jina coexistence step. Avoid repeating that expensive context workload in
 # the generic production edge sweep.
-# Candidate Generalist is included in product/use-case revalidation, but its
-# unmeasured edge-performance floor remains a separate DEVICE qualification.
 readonly -a EDGE_GENERIC_MODELS=(
   "$E2B_MODEL" "$E4B_MODEL" "$TRANSLATION_ROLE_MODEL" "$QWEN_MODEL"
 )
@@ -1027,7 +1024,7 @@ snapshot() {
 11434|$TRANSLATION_ROLE_MODEL
 11434|$QWEN_MODEL
 11434|$GPT_OSS_MODEL
-11435|$TASK_MODEL
+11435|$SYSTEM_MODEL
 11437|$EMBED_MODEL
 EOF_SHOW
   capture_json "$dir/openwebui-container-state.json" podman inspect open-webui --format '{{json .State}}'
@@ -1249,10 +1246,19 @@ check_openwebui_bootstrap_env() {
 OFFLINE_MODE|true
 HF_HUB_OFFLINE|1
 ENABLE_OPENAI_API|false
-ENABLE_DIRECT_CONNECTIONS|false
+ENABLE_TETHER|false
+ENABLE_TOOLS|false
+ENABLE_TOOL_SERVERS|false
+ENABLE_KB_EXEC|false
+ENABLE_TASKS|false
+ENABLE_VIDEO_GENERATION|false
+ENABLE_PROGRAMMATIC_TOOL_CALLING|false
+ENABLE_PUBLIC_ACTIVE_USERS_COUNT|false
+ENABLE_EASTER_EGGS|true
+TIKA_SERVER_VERSION|4
 ENABLE_CODE_EXECUTION|false
 ENABLE_CODE_INTERPRETER|false
-RAG_SYSTEM_CONTEXT|false
+RETRIEVAL_SYSTEM_CONTEXT|false
 EOFENV
   printf 'failures=%d\n' "$failures" >> "$out"
   ((failures == 0))
@@ -1268,7 +1274,7 @@ check_required_models() {
   while IFS= read -r model; do
     if model_registered 11434 "$model"; then echo "PASS main $model" >> "$out"; else echo "FAIL main $model" >> "$out"; failed=1; fi
   done < <(required_role_models)
-  if model_registered 11435 "$TASK_MODEL"; then echo "PASS task $TASK_MODEL" >> "$out"; else echo "FAIL task $TASK_MODEL" >> "$out"; failed=1; fi
+  if model_registered 11435 "$SYSTEM_MODEL"; then echo "PASS task $SYSTEM_MODEL" >> "$out"; else echo "FAIL task $SYSTEM_MODEL" >> "$out"; failed=1; fi
   if model_registered 11437 "$EMBED_MODEL"; then echo "PASS embedding $EMBED_MODEL" >> "$out"; else echo "FAIL embedding $EMBED_MODEL" >> "$out"; failed=1; fi
   ((failed == 0))
 }
@@ -1641,7 +1647,7 @@ phase_roles() {
   install -d -m 0700 "$RAW/roles"
   warm_embedding > "$RAW/roles/embed-warm.txt" 2>&1
   run_step roles embeddings quality qualification_benchmark bc250 advanced benchmark embeddings "$EMBED_MODEL" --ollama-url http://127.0.0.1:11437 --output-dir "$RAW/roles/embeddings/results"
-  run_step roles task quality qualification_benchmark bc250 advanced benchmark task "$TASK_MODEL" --ollama-url http://127.0.0.1:11435 --output-dir "$RAW/roles/task/results"
+  run_step roles task quality qualification_benchmark bc250 advanced benchmark task "$SYSTEM_MODEL" --ollama-url http://127.0.0.1:11435 --output-dir "$RAW/roles/task/results"
   # Direct model/configuration sanity uses the promoted 2048-token production budget.
   # The authenticated OWUI phase separately proves the live role/filter product path.
   run_step roles translation quality qualification_benchmark env TRANSLATION_NUM_PREDICT=2048 TRANSLATION_THINK=auto bc250 advanced benchmark translation "$TRANSLATION_ROLE_MODEL" --ollama-url http://127.0.0.1:11434 --output-dir "$RAW/roles/translation/results"

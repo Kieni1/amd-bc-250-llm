@@ -628,6 +628,25 @@ def append_result(path: Path, data: dict[str, Any]) -> None:
         handle.write(json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n")
 
 
+TRUNCATION_REASONS = frozenset({"length", "max_tokens"})
+
+
+def translation_completion_state(reason: object) -> str:
+    """H1: classify a provider stop reason for translation scoring.
+
+    Only an explicit ``stop`` proves a complete translation. ``length`` /
+    ``max_tokens`` is truncation; a missing or other reason (for example
+    ``load``, ``content_filter`` or an interrupted stream) is unverified and
+    must never be scored as a completed translation.
+    """
+    value = str(reason or "").strip().lower()
+    if value == "stop":
+        return "complete"
+    if value in TRUNCATION_REASONS:
+        return "truncated"
+    return "unverified"
+
+
 def result_record(
     *,
     category: str,

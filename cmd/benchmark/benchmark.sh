@@ -22,6 +22,8 @@ Usage:
   bc250 advanced benchmark translation [MODEL ...]
   bc250 advanced benchmark rag-cycle [EMBED_MODEL ANSWER_MODEL]
   bc250 advanced benchmark rag-quality [EMBED_MODEL ANSWER_MODEL]
+  bc250 advanced benchmark rescore --responses FILE --cases FILE [--expected-changes FILE]
+  bc250 advanced benchmark adjudication-summary --ledger FILE
   bc250 advanced benchmark campaign audit
   bc250 advanced benchmark campaign corpus-inventory --corpus-dir DIR --corpus-id ID
   bc250 advanced benchmark campaign corpus-validate --manifest FILE --corpus-dir DIR
@@ -31,7 +33,7 @@ Usage:
   bc250 advanced benchmark campaign retrieval-compare --result-dir DIR --result-dir DIR [...]
   bc250 advanced benchmark campaign retrieval-freeze --comparison FILE --selected-result-dir DIR --selection-note TEXT
   bc250 advanced benchmark campaign fixed-export --freeze FILE --corpus-dir DIR
-  bc250 advanced benchmark campaign fixed-replay --bundle FILE MODEL [MODEL ...]
+  bc250 advanced benchmark campaign fixed-replay --bundle FILE [--documents-temperature 0.3|0.5|1.0] MODEL [MODEL ...]
   bc250 advanced benchmark concurrency MAIN_MODEL EMBED_MODEL
   bc250 advanced benchmark num-batch MODEL [MODEL ...]
   bc250 advanced benchmark owui-translation --token-file FILE
@@ -53,7 +55,7 @@ case "$command" in
     shift
     exec python3 "$GENERATION" "$@"
     ;;
-  embeddings|ocr|task|agent|usecase|translation|rag-cycle|rag-quality)
+  embeddings|ocr|task|agent|usecase|translation|rag-cycle|rag-quality|rescore|adjudication-summary)
     exec python3 "$CATEGORY" "$@"
     ;;
   campaign)
