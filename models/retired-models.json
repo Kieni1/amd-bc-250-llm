@@ -293,6 +293,13 @@
       "ollama_host": "127.0.0.1:11435",
       "runtime_modelfile": "/var/lib/bc250-llm-server/modelfiles/task/task-lfm25-2.6b-liquidai-q6-k.Modelfile",
       "source": "/var/lib/bc250-llm-server/gguf/task/LFM2.5-2.6B-Q6_K.gguf"
+    },
+    {
+      "category": "production",
+      "name": "prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k",
+      "ollama_host": "127.0.0.1:11434",
+      "runtime_modelfile": "/var/lib/bc250-llm-server/modelfiles/production/prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k.Modelfile",
+      "source": "/var/lib/bc250-llm-server/gguf/production/NVIDIA-Nemotron-3.5-Bolt-E4B-Uncensored-AD-Q6_K-00001-of-00001.gguf"
     }
   ],
   "schema": 1
