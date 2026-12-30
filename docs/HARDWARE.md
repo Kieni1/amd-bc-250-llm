@@ -1,6 +1,6 @@
 # BC-250 hardware and platform
 
-> **2026-11-09 `0.20.0-6` SOURCE:** The governor v0.4.15 pin adds a render-node systemd device dependency and packaged udev rule. Test GPU discovery and a safe governor start after both cold boot and upgrade; retain the installed/stock fallback kernel and rebuild patched modules for the actually installed `uname -r`. No Fedora kernel version is selected by this RPM release.
+> **2026-11-09 `0.20.0-6` (DEVICE-accepted 2026-11-10; alias and ordering verified, including after reboot):** The governor v0.4.15 pin adds a render-node systemd device dependency and packaged udev rule. Test GPU discovery and a safe governor start after both cold boot and upgrade; retain the installed/stock fallback kernel and rebuild patched modules for the actually installed `uname -r`. No Fedora kernel version is selected by this RPM release.
 
 
 This is the canonical hardware/runtime guide. It combines memory policy, sensors, governor behavior and live CU routing. The normal CU workflow is intentionally small: configure with `sudo bc250-cu-live-manager` and verify with `sudo bc250-40cu status`.

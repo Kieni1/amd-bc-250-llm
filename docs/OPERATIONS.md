@@ -1,6 +1,6 @@
 # Operations and maintenance
 
-> **2026-11-09 `0.20.0-6` SOURCE candidate:** before the first Open WebUI 0.13.3 start, verify the stopped-state database rollback snapshot and protected secret retention. After Ollama 0.40.15 convergence, verify all lanes and exact models; keep any Pi/maintenance or full device acceptance evidence separate.
+> **0.21.0-1** updates Open WebUI to 0.14.3 and Tika to 4.3.0-full. Preserve the stopped-state database rollback snapshot and protected secrets. After Ollama 0.40.26 convergence, verify the lanes and model registrations. Users manage their own credentials during development. There is no additional escrow service.
 
 
 This is the canonical operator reference for day-to-day administration. It combines the public command reference, maintenance procedures and the companion interface contract.
@@ -319,6 +319,17 @@ The default root is `/srv/bc250-documents`. Each collection has `inbox/german`, 
 `inbox/bilingual`, `sources`, `working`, `active` and `superseded`. Agent-assisted batch preparation is
 local-only and stops at `working/`; reviewed Markdown must be explicitly activated before ingestion. Text-native PDF and DOCX sources share the same provenance/review contract. Native agent thinking is separated from final Markdown through Ollama `/api/chat`; truncated, empty, fenced or reasoning-contaminated final content is rejected. Larger text-native sources are normalized in bounded chunks, with one no-thinking retry for a chunk that exhausts the Agent generation budget. Multi-chunk output carries a deterministic per-chunk identity during normalization; missing identity, duplicate normalized chunks, or dropped critical legal/numeric/source identifiers in a single-language chunk make the whole preparation non-publishable. The source remains in `inbox/`, no partial working draft is created, and normal Ollama topology is restored even when failure occurs immediately after Agent entry or during normalization. Bilingual normalization still requires the documented human fidelity review because language-specific token ownership cannot be inferred safely. Scanned PDFs remain deferred to the OCR preprocessing workflow.
 
+Keep the private corpus-root `.bc250_sync.json` with the corresponding corpus backup.
+Use the same operator for ingestion and status. An interrupted replacement can leave
+two remote copies. Retry normal ingestion with unchanged inputs. It verifies
+journaled pairs before cleanup. Compare IDs and checksums before any manual
+removal. For an existing corpus without a ledger, use `ingest --adopt-reindexed`
+only after confirming a reindex under the current settings. Restore the exact
+uploaded revision before adoption and finish pending uploads before new edits.
+Check Knowledge for obsolete remote copies from earlier releases. See
+[RAG recovery](RAG.md#6-markdown-metadata-validation-and-ingestion) for details.
+Only use `--prune` when every remote-only file in scope can be removed.
+
 Interactive `document review` requires either an effective date or an edition/version before a draft can become ready. The final per-draft lines are `RESULT=READY|REVIEW_REQUIRED` and `READY_TO_ACTIVATE=YES|NO`; exit status 0 means the interactive review completed successfully, not that the draft was approved. Automation must assert the resulting lifecycle state rather than command rc alone.
 
 `status` presents concise corpus health; `--verbose` adds source/fidelity/inbox detail and `--knowledge` performs a read-only Open WebUI Knowledge diff without uploading or pruning content. `validate` checks provenance, review state, document identity, active revision conflicts and obvious native-reasoning marker contamination. `ingest` sends
@@ -329,6 +340,7 @@ only `active/*.md` through the existing incremental Open WebUI knowledge API. Th
 
 ```bash
 bc250 ocr list
+sudo bc250 ocr status glm|ovis
 sudo bc250 ocr install glm|ovis
 bc250 ocr show glm|ovis
 bc250 ocr test glm|ovis IMAGE
@@ -502,7 +514,7 @@ do not weaken or replace the existing infrastructure/quality gates. Intermediate
 checkpoints while high-value topology/restoration boundaries retain full snapshots.
 
 Revalidation tests only promoted package defaults. Configuration-decision work
-(`num_batch`, embedding batch, chunk-min, `RAG_SYSTEM_CONTEXT`, thinking-policy,
+(`num_batch`, embedding batch, chunk-min, `RETRIEVAL_SYSTEM_CONTEXT`, thinking-policy,
 keepalive, kernel/governor and experimental-model A/B) belongs to explicit
 benchmark/diagnostic commands. The preflight also requires a parseable live SPI/WGP
 routing table with no unexpected `D!` cells. If a saved `BC250_WGP_MASKS` profile is
@@ -622,12 +634,20 @@ OWUI_API_KEY=TEMPORARY_ADMIN_KEY sudo -E bc250 advanced openwebui status
 sudo bc250 advanced openwebui save-key --token-file FILE
 ```
 
+A plain `init` does not save a maintenance key. If optional key creation fails,
+installation continues to verification. For a new key, sign in again with
+`sudo bc250 advanced openwebui init --save-default-token` and complete setup
+promptly. Open WebUI normally requires a sign-in within the previous five minutes
+to create a key. For an existing key, use `save-key --token-file FILE` with
+the original protected key file. The displayed hint cannot recover it.
+Rerun `sudo bc250 maintenance setup` if upload pruning was skipped.
+
 `init` can create the first administrator, sign in an existing administrator or
 use a protected administrator API-key file. The guided installer exposes the same
 choice and automatically uses the verified package credential at
 `/var/lib/bc250-llm-server/secrets/openwebui-admin.key` when available. An explicit protected token file overrides it. It applies the package-owned main/task provider, dedicated embedding, task/RAG, reviewed
 package-owned Open WebUI Functions and additive model-preset baseline. The package also owns the
-persisted local/offline application policy that matters to the appliance contract: Arena is disabled,
+persisted local/offline application policy that matters to the appliance contract: Tether and collaborative tasks are disabled,
 external OpenAI/direct/code-execution/interpreter/memory/community-sharing features remain disabled,
 and upload count/size/extension limits are converged through supported Open WebUI APIs. During the
 pre-v1 testing phase both normal Ollama providers are unrestricted and the raw production/task model
@@ -689,7 +709,7 @@ post-configuration checks. `setup --defaults` enables verified local
 configuration, identity and managed-document backups only. Manual maintenance runs show
 only the current systemd invocation instead of a historical journal tail. Timer status uses
 `last_scheduled=` so a successful manual run is not confused with timer history. Upload
-pruning preflights the protected package Open WebUI credential before starting its unit. New maintenance setup does **not** ask the operator to copy a second API key into `maintenance.env`; it uses `/var/lib/bc250-llm-server/secrets/openwebui-admin.key` through `OWUI_API_KEY_FILE`. A missing, symlinked, malformed or too-broadly-readable token file fails before pruning and never prints the credential. Existing pre-migration `OWUI_API_KEY=` configuration remains a read-only compatibility path; once the protected package key exists, rerunning pruning setup removes that legacy inline copy. `clean-cache` requires confirmation and removes only rebuildable
+pruning preflights the protected package Open WebUI credential before starting its unit. New maintenance setup does **not** ask the operator to copy a second API key into `maintenance.env`; it uses `/var/lib/bc250-llm-server/secrets/openwebui-admin.key` through `OWUI_API_KEY_FILE`. If you request pruning without a key, interactive setup resets it to dry-run, disables the pruning timer and continues to other tasks. A missing, symlinked, malformed or too-broadly-readable token file fails before pruning and never prints the credential. Existing pre-migration `OWUI_API_KEY=` configuration remains a read-only compatibility path; once the protected package key exists, rerunning pruning setup removes that legacy inline copy. `clean-cache` requires confirmation and removes only rebuildable
 Hugging Face cache, dangling Podman images and old **system-wide** journal archives;
 model and Open WebUI data are retained. Interactive setup can also configure dry-run
 upload pruning, model warm-up and an after-hours power action. `companion enable`
@@ -704,7 +724,7 @@ obtain the complete paginated Knowledge-base/file inventory from the installed
 Open WebUI API first. They exclude all linked file IDs, so the dry-run plan matches what a real
 run would delete. A real run fails closed without DELETE requests if the API is unavailable or changes while
 listing. A dry run reports that case as a warning and plans no candidates. This inventory
-path must be checked on the installed Open WebUI 0.13.3 candidate (0.12.5 previously accepted) before enabling destructive
+path must be checked on the installed Open WebUI 0.14.3 candidate before enabling destructive
 pruning. An unindexed attachment is eligible only under the configured age/size rules.
 An idle browser tab currently counts as activity for safe shutdown, as does an active
 Agent session or MTP traffic on 8090. No idle-browser timeout has been introduced. A
@@ -1016,8 +1036,22 @@ resident. When enabled, the default warm-up uses the standard office model with
 a 15-minute keep-alive.
 
 After-hours `poweroff` or `suspend` is also opt-in. The helper defers while
-backup, prune, warm-up, SSH, web or Ollama activity is detected and retries up
-to five times. `poweroff` normally saves more energy; `suspend` must first be
+backup, prune, warm-up, SSH, web or Ollama activity is detected and retries every
+15 minutes for two hours (nine attempts from the configured start, by default
+18:30–20:30). **Open browser tabs (N8, DEC-059):** connections on the web ports
+80/443/3000 defer only for `BROWSER_DEFER_MINUTES` (default 120) after
+`NIGHT_POWER_START`. After that, an idle tab no longer blocks the power action,
+unless nginx logged requests within `BROWSER_ACTIVE_MINUTES` (default 15). An
+open tab checks `GET /_app/version.json` every minute and renews its session with
+`POST /api/v1/auths/sessions/refresh/browser` roughly every 14 minutes. Only
+these two requests are ignored for 2xx responses. The version check also
+accepts 304 (unchanged). Failed requests, other recent requests and ambiguous
+recent log entries defer the action.
+The check accounts for the nginx loopback connection to port 3000. A missing
+log supplies no activity evidence. Retries after midnight run Tuesday through
+Saturday for a Monday through Friday start. Companion shutdown requests use
+the same browser settings as the timer. Ollama, SSH, Agent, maintenance
+jobs and outbound HTTPS still defer at any time. `poweroff` normally saves more energy; `suspend` must first be
 tested on the board. Requiring Wake-on-LAN makes the power action refuse to run
 when WOL setup is not verified.
 
@@ -1043,7 +1077,7 @@ sudo bc250 maintenance status
 | Managed documents backup | Daily 18:05 | Enabled |
 | Upload prune | Daily 18:10 | Disabled, dry-run |
 | Model warm-up | Weekdays 07:35 | Disabled |
-| Idle power action | Weekdays from 18:30 | Disabled |
+| Idle power action | Weekdays from 18:30, every 15 min until 20:30 | Disabled |
 
 Backup timers are persistent and run after the next boot if missed. Prune,
 warm-up and power timers are non-persistent. Manual `run` output is scoped to the
@@ -1198,7 +1232,7 @@ sudo bc250 maintenance backup-export enable
 sudo bc250 maintenance backup-export status
 ```
 
-Fedora 44 supplies `/usr/bin/rrsync` in the `rsync-rrsync` package. The package
+Fedora 45 supplies `/usr/bin/rrsync` in the `rsync-rrsync` package. The package
 is not silently installed; when needed use:
 
 ```bash
