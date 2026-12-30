@@ -146,7 +146,7 @@
       "status": "active"
     },
     "maintenance-companion": {
-      "baseline_sha256": "2ae5a58c409c4b2bd974aa83a7ed96cf6e15ef68a8f8ec650c3646db9ac6d847",
+      "baseline_sha256": "e8c88668f730550ab056601ae8cc340b39409561a38d6921a22a96ac24749938",
       "description": "Local maintenance timers, backups/restores, safe power and WOL/companion integration; frozen after canonical bc250 dispatcher migration.",
       "focused_tests": [
         "tests/test_maintenance.py",
@@ -156,7 +156,11 @@
         "Regression tests remain outside the frozen implementation hash; test maintenance must not thaw the component by itself.",
         "Explicit 2026-11-01 thaw/refreeze consolidated pruning authentication onto the protected package Open WebUI credential file. Legacy inline OWUI_API_KEY remains read-compatible only when that protected file is absent; new setup never writes a second key and removes the legacy inline copy once the shared credential exists.",
         "2026-11-06 OPEN WIP explicit bounded thaw/refreeze for 0.20.0-5: RT1 Agent-safe warmup (no Wants=ollama.service); RT4 defer safe power for Agent and default port 8090; temporary fail-closed Knowledge-aware MC1 safeguard blocks destructive Open WebUI file pruning pending authoritative Knowledge-reference inventory. Subsequent bounded maintenance thaw: MC1 paginated Knowledge inventory with fail-closed behavior; MC2 managed RAG corpus archive and timer/Pi export; MC3 documented replacement recovery constraints; MC4 Pi pull/shutdown/readiness examples; MC5 same-volume staging; MC6 WAL-safe restore; MC7 no forced firewalld activation; MC8 WOL preservation, independent backup attempts, stale warning, configured power-time default and consistent export-account/size defaults. Nightly browser-tab policy remains unchanged pending owner decision. Pi/restore/WOL requires DEVICE qualification. Existing 8090 protection is retained.",
-        "2026-11-06 explicit bounded thaw/refreeze for 0.20.0-5 SOURCE finalization (DEC-054): B1 Pi pull rewritten as rsync mirror + hardlinked dated snapshots that skip archives without a published sidecar, plus Pi pull/shutdown example units; N1 prune dry run reads the Knowledge inventory; N2/N3 backups stage in a sibling non-exported .stage root, publish the sidecar last, clean stale stages, and the corpus backup checks free space, skips an unchanged corpus after re-verifying the newest archive and retries on concurrent change; restore-config made sourceable for hermetic tests; B2 upgrade-enablement note at BACKUP_TIMERS. Pi/restore/WOL still require DEVICE qualification."
+        "2026-11-06 explicit bounded thaw/refreeze for 0.20.0-5 SOURCE finalization (DEC-054): B1 Pi pull rewritten as rsync mirror + hardlinked dated snapshots that skip archives without a published sidecar, plus Pi pull/shutdown example units; N1 prune dry run reads the Knowledge inventory; N2/N3 backups stage in a sibling non-exported .stage root, publish the sidecar last, clean stale stages, and the corpus backup checks free space, skips an unchanged corpus after re-verifying the newest archive and retries on concurrent change; restore-config made sourceable for hermetic tests; B2 upgrade-enablement note at BACKUP_TIMERS. Pi/restore/WOL still require DEVICE qualification.",
+        "2026-11-10 0.20.0-7 OPEN WIP explicit bounded thaw/refreeze (DEC-056): B2 documents_timer_warning in maintenance status; warns only, never enables timers.",
+        "2026-11-10 0.20.0-7 OPEN WIP explicit bounded thaw/refreeze (DEC-059): N8 browser-only deferral capped at BROWSER_DEFER_MINUTES after NIGHT_POWER_START; schedule extended to two hours.",
+        "2026-12-30 0.21.0-1 candidate (DEC-063): limited maintenance update and refreeze for idle session renewals, proxy detection, companion settings, weekday retries and optional credential handling.",
+        "2026-12-30 0.21.0-1 review 6 (DEC-065): reopen only safe-power.sh to recognize successful Open WebUI version polls after the grace period, then refreeze."
       ],
       "paths": [
         "cmd/maintenance/**",

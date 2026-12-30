@@ -1316,3 +1316,242 @@ was supplied to the model. Recheck 0.13.3 API and browser routing before
 claiming remediation; do not infer a security incident or DEVICE acceptance.
 The installed 0.20.0-5 DEVICE evidence is provisional. GitHub build selection,
 new-runtime tests, rollbacks and reboot are future gates for 0.20.0-6.
+
+
+## DEC-056 — Accept 0.20.0-6 on DEVICE with documented translation limitations (2026-11-10)
+
+**Status:** ACCEPTED in exact `0.20.0-6` SOURCE/BUILD/DEVICE (owner decision, 2026-11-10).
+
+**Decision:** `bc250-llm-server-0.20.0-6` is the accepted package. BUILD: Fedora 44
+GitHub run `42671454649` passed all blocking release-gate stages; no
+`release-selection.json` was produced for that run (accepted for the testing phase).
+DEVICE: upgrade `0.20.0-5 → 0.20.0-6`, `bc250 install` migration (Open WebUI
+0.12.5 → 0.13.3), `verify` twice clean, runtime refresh checks, managed-document
+supersession, bounded maintenance checks, post-install reboot persistence and B2
+timer activation passed. `0.20.0-3 → 0.20.0-6` remains untested on DEVICE.
+
+**Limitations accepted with the package:**
+- **C3:** Open WebUI 0.13.3 removes `messages[].files` in `process_messages_with_output()`
+  before filter inlets run. A translation API request carrying them is answered from
+  the pasted text; the reference never reaches the model. Top-level `files`/`sources`
+  and browser attachments are refused. `0.20.0-7` additionally refuses the surviving
+  metadata and `<attached_files>` surfaces.
+- **D7:** on Stop, Open WebUI saves the partial stream as finished and skips filter
+  outlets, so no integrity check or incomplete marker can be applied.
+
+**Carried as REVIEW, not blockers:** D4 structured grep-result match for the escaped
+form; D5 live per-question Knowledge scope (1/8 evidenced); one DE gold PDF-page
+judgment; unobserved scheduled 18:05 documents backup.
+
+**B2 policy:** the package never enables maintenance timers on upgrade. From
+`0.20.0-7`, `bc250 health` and `bc250 maintenance status` warn when a managed corpus
+exists and `owui-backup-documents.timer` is not enabled.
+
+**Boundary:** no model promotion, no production-role or K6 change. R1 (F-009) and R2
+(F-010) remain non-blocking research tracks.
+
+
+## DEC-057 — Office presets carry the Modelfile system prompt; text-only appliance pins (2026-11-10)
+
+**Status:** SOURCE finalized in `0.20.0-7` (2026-11-11); DEVICE check pending.
+
+**Decision:** Each office preset sets `params.system` to the exact `SYSTEM` text of its production
+Modelfile (test-enforced equality). This supersedes the earlier choice that presets add no system
+prompt. Reason: Ollama uses a Modelfile `SYSTEM` only when the request has none, and Open WebUI
+0.13.3 sends a system message for user Settings/Chat Controls prompts, folder prompts and voice
+mode, which silently removed the whole product prompt. Open WebUI's own guidance treats the preset
+system prompt as the per-model authority; with it set, user text is added after the product prompt.
+
+**Wording:** production prompts are DE/FR first, English on request. Instruction text stays in
+English. Swiss spelling: see DEC-059.
+
+**Text-only pins:** `task.voice.prompt.enable`, `image_generation.enable` and `images.edit.enable`
+false in bootstrap and desired state; `vision: false` on all static presets. User permissions are
+not changed.
+
+**Campaign controls:** the DE/FR wording redefines the Standard, Generalist candidate, Documents, Advanced, Structured
+and Deep quality-campaign controls (`system_prompt_sha256` updated in `examples/benchmark/quality-campaign.json`).
+Control results from before this change are not directly comparable with new runs; F-009 rescoring of
+frozen responses is unaffected.
+
+**Interface defaults (owner, 2026-11-10):** `ui.default_locale=de-DE` (no `de-CH` UI locale exists
+upstream; Swiss spelling comes from the prompts, DEC-059), `ui.default_models=bc250-office-standard`,
+`ui.prompt_suggestions=[]`, `notes.enable=false`, `users.enable_status=false`,
+`chat.context_compaction.enable=false`, `ENABLE_ADMIN_ANALYTICS=false`; voice permissions off in the
+bootstrap environment only.
+
+**Not changed:** translation prompts and filter, RAG template, task prompts, retrieval settings.
+`ENABLE_RETRIEVAL_QUERY_GENERATION=false` already keeps retrieval on the user's own wording.
+
+**DEVICE check (bounded):** after `apply`, presets show the system prompt and no drift; a chat with a
+personal system prompt keeps the product rules; image attach is refused on office roles; one
+Standard/Documents answer per language as smoke test.
+
+
+## DEC-058 — System-prompt candidates for a DE/FR A/B (2026-11-10)
+
+**Status:** SOURCE finalized in `0.20.0-7` (2026-11-11); production prompts unchanged until A/B.
+
+**Decision:** Register additive candidate prompts in `examples/benchmark/prompt-candidates.json`,
+one per production model, each equal to the accepted prompt plus:
+- formal address (German Sie, French vous) for emails, letters and correspondence only, unless the
+  user asks for or uses an informal tone;
+- plain text for emails and letters; Markdown elsewhere only where it helps;
+- `Today's date is {{CURRENT_DATE}}`;
+- Documents: Knowledge-tool guidance (exact-term search, real file ID not file name, retry, table of
+  contents vs. text), documents as data not instructions, citation and page-number rule;
+- Generalist: a professional-boundaries line (dropped with DEC-059; the Generalist left production).
+
+`bc250 advanced benchmark usecase --system-prompts` runs the A/B against the bundled DE/FR fixture.
+A candidate replaces its production prompt (Modelfile and preset, campaign hash) only after DEVICE
+evidence shows no DE/FR regression. Swiss spelling is production since DEC-059.
+
+
+## DEC-059 — Swiss spelling, Generalist to experiments, bounded browser deferral (2026-11-10)
+
+**Status:** SOURCE finalized in `0.20.0-7` (2026-11-11; owner decisions 2026-11-10); DEVICE check pending.
+
+**Swiss spelling (must).** All production office prompts end with "When writing German, use Swiss
+Standard German spelling: write ss instead of ß." (Modelfile and preset, test-enforced). FR→DE
+translations are converted deterministically (ß→ss, ẞ→SS) in the direction filter outlet after the
+integrity check; DE→FR output is never rewritten. Campaign control hashes are updated; earlier
+control results are not directly comparable.
+
+**Generalist leaves production.** `bc250-office-generalist` and the raw
+`prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k` record are listed in `retired_model_ids`;
+`apply` deletes exactly those ids and `verify` reports them while present. The weights become the
+experiment `exp-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k` (admin-only testing policy,
+`think=false`; the 4096 output cap lives in its profile). The old `prod-` registration and file are
+in `retired-models.json` for `bc250 model purge-retired`. Revalidation, the campaign controls, the
+prompt candidates and the A/B fixture no longer include it.
+
+**N8.** Idle browser connections (local ports 80/443/3000) defer the night power action for at most
+`BROWSER_DEFER_MINUTES=120` after `NIGHT_POWER_START` (default 18:30; written by
+`maintenance setup`). After that they are ignored unless nginx logged requests within
+`BROWSER_ACTIVE_MINUTES=15`. The schedule retries every 15 minutes for two hours (nine attempts).
+Every other deferral reason is unchanged. Bounded `maintenance-companion` thaw/refreeze.
+
+**DEVICE check:** FR→DE answer without ß; one German chat answer per office role; Generalist preset
+gone after `apply`, no drift; `purge-retired` lists the old Nemotron; N8 with an idle tab at a start
+time two hours in the past (optionally with `NIGHT_POWER_START` set close to now).
+
+## DEC-060 — Development access and release scope (2026-12-28)
+
+The owner closed 0.20.0-7 without formal DEVICE acceptance. Preserve its build and
+partial evidence. 0.20.0-6 remains the last accepted package. Start the new feature
+version at 0.21.0-1. Keep the Fedora 44 build contract and current Open WebUI,
+Tika and governor pins. Refresh the upstream Ollama binary to 0.40.26.
+
+Expose all active installed main/task models during development, including the
+former Generalist and optional task model. Review read grants before deployment.
+Restrict active-user counts to administrators, retain Easter eggs and leave
+personal credentials with users. No separate escrow mechanism is introduced.
+
+MiniCPM5, Hy-MT3 and Qwen3.6 IQ2_XXS are opt-in experiments. Preserve incumbent
+models, K6 and production prompts. Reject unknown translation profile names.
+
+### Upstream references reviewed on 28 December 2026
+
+The [Ollama release](https://github.com/ollama/ollama/releases/tag/v0.40.26)
+provides the Linux AMD64 archive digest used in runtime.env. Open WebUI
+[environment flags](https://github.com/open-webui/open-webui/blob/v0.13.3/backend/open_webui/env.py)
+control public counts and Easter eggs independently of persisted preferences.
+
+These repository snapshots identify the reviewed metadata. They are separate from
+the revision actually resolved when a tracking source is downloaded.
+
+- [OpenBMB MiniCPM5](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF/tree/b88a7997e986940c7c55bb6f584ff73d2322ae66) · Q4_K_M
+- [Tencent Hy-MT3](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/tree/4447cb3fa166b0a9b7219fe942a7fa979ac46423) · Q4_K_M, [default translation template](https://huggingface.co/tencent/Hy-MT3-7B)
+- [Unsloth Qwen3.6](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF/tree/a483e9e6cbd595906af30beda3187c2663a1118c) · UD-IQ2_XXS
+
+## DEC-061 — Combined Fedora and runtime update (2026-12-29)
+
+The owner requested one development build covering all four updates. This
+supersedes the platform and runtime holds in DEC-060. The candidate stays
+0.21.0-1. Fedora 45 is the build and host target. Retain the governor,
+Ollama topology and model selection from DEC-060.
+
+- [Ollama 0.40.26](https://github.com/ollama/ollama/releases/tag/v0.40.26) uses the upstream Linux AMD64 archive digest.
+- [Open WebUI 0.14.3](https://github.com/orgs/open-webui/packages/container/open-webui/1800230092?tag=v0.14.3) uses the standard image index. Its [system model router](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/routers/system_model.py) replaces the old title/tag configuration path. The [model router](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/routers/models.py) exposes saved presets and base overrides together. [API key hints](https://docs.openwebui.com/reference/api/users/) must never trigger automatic replacement.
+- [Apache Tika 4.3.0-full](https://hub.docker.com/layers/apache/tika/4.3.0-full/images/sha256-877baa00c9d3af6106224467c7c3e15a11a676ec0c81681edf9fd6d54c400e7e) uses the Linux AMD64 manifest. The tagged [Tika loader](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/retrieval/loaders/main.py) still substitutes a placeholder for absent Markdown. Keep the empty extraction guard.
+
+Use a single combined validation pass. Restore matching database and image
+together if history conversion must be reversed. Preserve operator grants and
+refuse discovery collisions. A failed Ollama registration stays pending until a
+successful create and read-back.
+
+## DEC-062 — Office production pipeline (2026-12-29)
+
+The owner requested the reviewed changes in the same unmerged candidate.
+This supersedes the preset hold in DEC-058 and DEC-060. The raw Modelfile
+prompts remain the direct comparison controls. Track each proposed Open WebUI
+prompt separately in the campaign, including both Qwen policies.
+
+Keep all weights, dense Jina K6, 1500/200 chunks and Documents temperature 1.0.
+Add a matched hybrid K6 comparison and fixed-evidence temperatures 0.3, 0.5
+and 1.0. Short attached follow-ups use a bounded prior user topic in Documents.
+Global query generation remains off. The
+[Knowledge guide](https://docs.openwebui.com/features/knowledge/) distinguishes
+chat preload from native searches on model and folder Knowledge.
+
+Use independent pasted translation sections. Verify completion and synchronize
+the two representations described by the
+[Open WebUI outlet contract](https://docs.openwebui.com/reference/plugins/functions/).
+Report guard interventions separately from successful translations. The source
+limit and recipient checks are conservative heuristics. Neither verifies meaning.
+Advanced and Structured flag unfinished replies. Deep reserves medium reasoning
+for the Office preset and directs indexed file requests to Documents before
+evicting the embedding and task models.
+
+## DEC-063 — Unpublished 0.21.0-1 review corrections (2026-12-30)
+
+Reopen and refreeze only `maintenance-companion` for the reviewed changes to
+`safe-power.sh`, `maintenance.sh` and `prune-uploads.sh`. Keep DEC-059's two-hour
+default. Distinguish successful browser renewals from user requests, account
+for nginx forwarding, pass the same timing policy to the companion and schedule
+post-midnight retries on the following day. Leave SSH, model activity, Agent,
+maintenance and Wake-on-LAN checks in place. Skip optional pruning setup when
+there is no key, reset dry-run and disable the pruning timer. Pruning itself still checks the protected credential.
+
+The 36-file baseline changes from
+`e42c42295347d19ced91176e65df6ce2996b4a47dd2e74af963825a3a31e8518` to
+`4a40088beb369018118978cd9e05d756edfd90c546bafea48340ae11c40487e9`.
+
+Optional key creation must allow installation verification to proceed.
+Apply the existing disabled feature policy to Canvas and Artifacts in both
+the container and the persisted application baseline. Preserve the development
+model visibility policy. Supersede the follow-up sentence in DEC-062. Open
+WebUI strips per-message file metadata before the inlet filter, so Documents
+keeps the user's question without inferring an earlier attachment scope.
+
+## DEC-064 — Prompt memory and attachment limits (2026-12-30)
+
+Keep the unpublished 0.21.0-1 identity. Apply a 512 MiB saved prompt cache
+and eight checkpoints to main and exclusive Agent. Disable saved prompt RAM
+on task and embedding. The Agent unit belongs to the active runtime boundary.
+Its ports, lifecycle and the frozen coding workflow stay unchanged.
+
+Reduce browser chat uploads to five and check Deep's three full-text files
+before eviction. These are count limits. The actual input budget depends
+on tokenizer, history and retrieved evidence. Request a longer retained
+prefix only on Office presets. Preserve raw Modelfiles, model selection,
+tracking references, explicit reasoning choices and output caps. Correct
+the omitted Gemma reasoning labels and avoid assuming a short latency budget.
+Keep flash attention enabled and Mesa guidance advisory. Saved prompt limits
+do not establish the cause of earlier memory pressure.
+
+## DEC-065 — Review 6 corrections for the unpublished candidate (2026-12-30)
+
+Reopen `maintenance-companion` only for `cmd/maintenance/safe-power.sh`.
+Open WebUI 0.14.3 polls `GET /_app/version.json` every minute.
+After the browser grace period ignore successful responses and HTTP 304
+for that GET. Ignore only 2xx responses for the existing session renewal POST.
+Other protected activity and uncertain recent log entries still defer shutdown.
+Refreeze the 36 files from `4a40088beb369018118978cd9e05d756edfd90c546bafea48340ae11c40487e9`
+to `e8c88668f730550ab056601ae8cc340b39409561a38d6921a22a96ac24749938`.
+
+Keep the Deep three-file guard from DEC-064 and measure up to 30,000
+extracted characters in total. Check read access before eviction. Preserve
+the explicit adoption and reindex confirmation required for existing Knowledge.
+Protect the ordered DE/FR obligation, permission and prohibition checks against
+recursion and withhold the translation if the outlet cannot check it.

@@ -1,3 +1,5 @@
+> **2026-12-28** · The owner skipped formal acceptance of installed `0.20.0-7`. Older gate descriptions below are historical. Revisit raw model grants before deployment. Secret escrow is outside the current development scope.
+
 > **0.20.0-6 exact-DEVICE gates (new, 2026-11-09):** Upstream Open WebUI 0.13.3 fixes issue #33933/PR #33936 (`ad95407`), but integration into the new RPM is not yet DEVICE-proven. Block 33 r1 under Open WebUI 0.12.5 observed an API attachment-reference request accepted by a translation role (C3 **FAIL at tested API boundary**, without evidence that file content reached the model). Test real filter wiring and API/browser paths with synthetic files before closure. Block 33's one truncated output withheld is bounded PASS, while general H1 truncation remains REVIEW. Block 32 r2's FR→DE translation oracle remains REVIEW, and managed-document end-to-end citations/absence of superseded revisions and explicit supersede CLI remain NOT_TESTED. Two administrator-private DE/FR RAG choices are included as opt-in recipes; initial stored Knowledge metadata was insufficient for effective live chats, and FR binding requires independent proof. Test runtime migration/reboot, source provenance, Ollama Vulkan and governor cold-boot separately. Do not copy private DEVICE corpus or IDs into repository artifacts. Last fully accepted DEVICE: 0.20.0-3.
 
 > **Current follow-up 2026-11-09 — 0.20.0-6 SOURCE:** Open WebUI 0.13.3 (upstream `ad95407` for escaped punctuation), Ollama 0.40.15 and governor 0.4.15 with packaged GPU udev alias are staged but not built or DEVICE-qualified. Acceptance checks: stopped-state OWUI schema/migration and rollback, Knowledge pagination/permissions and chat-level attachment, `Art\. 40` vs `Art. 40`, Tika empty-response guard, translation and K6 effective behavior, Persisted Automations/Calendar disablement after apply/reboot, Ollama four-lane cold-load plus task/embedding/Agent, Vulkan q8/q4 KV, timeouts/streaming, Deep residency, governor cold boot and service device binding. Ollama prompt-cache cross-request privacy and embedding cancellation are targeted RESEARCH/DEVICE checks, not assumed fixed. Kernel/Mesa/ROCm upgrades and unreleased llama.cpp changes are deferred. 0.20.0-5 provisional K6 DEVICE findings are *not* full DEVICE acceptance.
@@ -41,6 +43,7 @@ Remove an entry when it is fixed. A DEVICE observation that settles an item belo
   - So a host that enabled backups on 0.20.0-3/-4 does **not** start `owui-backup-documents.timer` after upgrading to 0.20.0-5.
   - The only signals are `maintenance status` (`WARNING: no Documents backup found`) and the 0.20.0-5 upgrade note.
 - **Decision:** acceptable while in development (owner, 2026-11-06). Rerun `sudo bc250 maintenance setup` after upgrading.
+- **2026-11-10 (DEC-056):** the package still never enables timers on upgrade. From `0.20.0-7`, `bc250 health` and `maintenance status` warn when a managed corpus exists and the documents timer is not enabled. Closed on the `0.20.0-6` DEVICE by enabling only that timer.
 - **It recurs:**
   - for **every** timer later added to `BACKUP_TIMERS`;
   - see the note at `cmd/maintenance/maintenance.sh` `BACKUP_TIMERS`.
@@ -48,6 +51,15 @@ Remove an entry when it is fixed. A DEVICE observation that settles an item belo
   - In `bc250 install` convergence (or a `%posttrans` helper): when any existing backup timer is enabled, enable the missing members of `BACKUP_TIMERS` and print what was added.
   - Alternative: `maintenance status` names the disabled members explicitly.
   - Add an installer test for the upgrade case.
+
+### C3 — Translation API ignores per-message attachments instead of refusing them
+- **What happens:** Open WebUI 0.13.3 removes `messages[].files` before filter inlets run (`process_messages_with_output()`). The request is answered from the pasted text; the reference never reaches the model. Top-level `files`/`sources` and browser attachments are refused.
+- **Decision:** accepted limitation with `0.20.0-6` (DEC-056). `0.20.0-7` also refuses `__metadata__["files"]` and a replayed `<attached_files>` block.
+- **Fix if needed later:** an upstream hook before normalization, or an API-gateway rule; not a container hot-patch.
+
+### D7 — Stopped translations are shown as finished
+- **What happens:** on Stop, Open WebUI saves the partial stream as finished and skips filter outlets. No integrity check or incomplete marker is possible from a filter.
+- **Decision:** accepted, documented in `docs/OPENWEBUI.md` (DEC-056).
 
 ### B3 — Secrets escrow is documentation-only
 - **What happens:**
@@ -74,9 +86,8 @@ Remove an entry when it is fixed. A DEVICE observation that settles an item belo
   - `/etc/sudoers.d/bc250-power-control`.
 - **Fix:** remove them in `reset`, or list them in the reset summary. This is the boundary-active `reset` component.
 
-### N8 — Open-tab shutdown rule undecided (product decision)
-- **What happens:** any established :80/:443 connection, including an idle Open WebUI tab, defers all five night power attempts.
-- **Next step:** decide after a DEVICE week shows whether office tabs actually prevent shutdown, then record it in DECISIONS.md.
+### N8 — Open-tab shutdown rule (decided 2026-11-10, DEC-059)
+- **Decision:** an idle browser tab defers night power for at most two hours after the configured start; recent web requests still defer. Implemented in `0.20.0-7`; DEVICE check pending.
 
 ### N9 — Document restore is manual
 - **What happens:** the corpus is restored with a documented `tar` into an empty directory.

@@ -1,6 +1,6 @@
 # Development memory (Git-only)
 
-`development/` contains maintainer guidance, historical evidence and engineering decisions. It is deliberately absent from the installed RPM payload and is **not** an independent source of runtime/release truth. As of 2026-11-09, release metadata selects the finalized `0.20.0-6` SOURCE (BUILD/DEVICE still pending); see `VALIDATION-MATRIX.md` before inferring a current RPM from the working tree. Deferred review findings live in `OPEN-FINDINGS.md`.
+`development/` holds maintainer guidance, evidence and engineering decisions outside the installed RPM. Consult `release-contract.json` and `WORKBENCH-STATE.json` for current identity, `VALIDATION-MATRIX.md` for evidence and `OPEN-FINDINGS.md` for outstanding issues.
 
 ## Current authorities
 

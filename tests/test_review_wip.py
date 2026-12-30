@@ -78,6 +78,57 @@ class ReviewRegressions(unittest.TestCase):
             ):
                 asyncio.run(translator.Filter().inlet(body))
 
+    def test_c3_rejects_open_webui_0143_normalized_attachment_surfaces(self):
+        # Open WebUI 0.14.3 pops messages[].files before inlets; what remains is
+        # request metadata or an <attached_files> block replayed into user text.
+        reference = '<attached_files>\n<file type="file" id="synthetic"/>\n</attached_files>\n\n'
+        for location, body, metadata in (
+            ("metadata files", {"model": translator.DE_FR_MODEL,
+                                "messages": [{"role": "user", "content": "Bitte übersetzen"}]},
+             {"files": [{"id": "synthetic"}]}),
+            ("replayed block in text", {"model": translator.DE_FR_MODEL,
+                                        "messages": [{"role": "user", "content": reference + "Bitte übersetzen"}]},
+             None),
+            ("replayed block in earlier turn", {"model": translator.FR_DE_MODEL, "messages": [
+                {"role": "user", "content": [{"type": "text", "text": reference}, {"type": "text", "text": "Bonjour"}]},
+                {"role": "assistant", "content": "Guten Tag"},
+                {"role": "user", "content": "Merci"}]}, None),
+        ):
+            with (
+                self.subTest(location=location),
+                self.assertRaisesRegex(ValueError, "attachment|file context"),
+            ):
+                asyncio.run(translator.Filter().inlet(body, __metadata__=metadata))
+
+    def test_c3_text_only_translation_still_wrapped_with_metadata(self):
+        body = {"model": translator.DE_FR_MODEL,
+                "messages": [{"role": "user", "content": "Der Text erwähnt <attached_files> nur mitten im Satz."}]}
+        result = asyncio.run(translator.Filter().inlet(body, __metadata__={"files": None, "chat_id": "x"}))
+        self.assertTrue(result["messages"][-1]["content"].startswith(translator.WRAPPERS[translator.DE_FR_MODEL]))
+
+    def test_swiss_spelling_for_german_translation_output(self):
+        def run(model, source, reply):
+            body = {"model": model, "messages": [
+                {"role": "user", "content": translator.WRAPPERS[model] + source},
+                {"role": "assistant", "finish_reason": "stop", "content": reply}]}
+            return asyncio.run(translator.Filter().outlet(body))["messages"][-1]["content"]
+
+        self.assertEqual(translator.swiss_german_spelling("Grüße an die STRAẞE"), "Grüsse an die STRASSE")
+        german = run(translator.FR_DE_MODEL, "Les mesures commencent lundi.", "Die Maßnahmen beginnen am Montag.")
+        self.assertEqual(german, "Die Massnahmen beginnen am Montag.")
+        french = run(translator.DE_FR_MODEL, "Die Maßnahmen beginnen am Montag.", "Les mesures commencent lundi (Maß).")
+        self.assertIn("ß", french, "DE->FR output is never rewritten")
+        withheld = run(translator.FR_DE_MODEL, "Vous devriez payer 120 CHF.", "Sie müssen 120 CHF zahlen, gemäß Vertrag.")
+        self.assertTrue(withheld.startswith("Translation withheld"), withheld)
+
+    def test_swiss_spelling_rule_in_every_production_office_prompt(self):
+        import json
+        models = json.loads((ROOT / "config/openwebui/models.json").read_text(encoding="utf-8"))["models"]
+        office = [m for m in models if m["id"].startswith("bc250-office-") and "translation" not in m["id"]]
+        self.assertEqual(len(office), 5)
+        for model in office:
+            self.assertIn("Swiss Standard German spelling: write ss instead of ß", model["params"]["system"], model["id"])
+
     def test_h2_ghost_secrets_survive_erase(self):
         spec = (ROOT / "packaging/bc250-llm-server.spec").read_text()
         for name in ("open-webui.env", "openwebui-admin.key"):
@@ -127,7 +178,7 @@ class ReviewRegressions(unittest.TestCase):
             (base / "superseded").mkdir()
             (base / "superseded" / "old.md").write_text("---\nlanguage: de-CH\n---\nold\n")
             current = base / "active" / "new.md"
-            current.write_text("new")
+            current.write_text("---\nrevision_id: new\n---\nnew")
             document = importer.Document(current, "public", "COLLECTION", "original", "de-CH", "new.pdf", "a"*64)
             class FakeApi:
                 def __init__(self):
@@ -138,13 +189,30 @@ class ReviewRegressions(unittest.TestCase):
                 def find_knowledge(self, name):
                     return None
                 def diff(self, knowledge_id, docs):
-                    return {"added": [{"filename": "new.md"}], "modified": [],
-                            "deleted": [{"filename": "old.md", "file_id": "old-id"},
-                                        {"filename": "unrelated.md", "file_id": "other-id"}]}
+                    deleted = [{"filename": "unrelated.md", "file_id": "other-id"}]
+                    if not self.cleaned:
+                        deleted.append({"filename": "old.md", "file_id": "old-id"})
+                    if self.uploaded and not docs:
+                        deleted.append({"filename": "new.md", "file_id": "new-id"})
+                    return {"added": [{"filename": "new.md"}] if docs and not self.uploaded else [],
+                                "modified": [], "deleted": deleted, "unmodified_count": int(bool(docs and self.uploaded))}
                 def upload(self, knowledge_id, doc):
                     self.uploaded.append(doc.path.name)
+                    return "new-id"
                 def cleanup(self, knowledge_id, file_ids):
                     self.cleaned.extend(file_ids)
+                def _request(self, method, url):
+                    kb = url.split("/")[-2]
+                    rows = self.diff(kb, [])["deleted"]
+                    return {"total": len(rows), "items": [{"id": r["file_id"], "filename": r["filename"]} for r in rows]}
+                def fingerprint(self):
+                    return "index"
+                def verify_file(self, fid, name, digest):
+                    pass
+            importer.save_ledger(root, "http://127.0.0.1:3000", {"old-id": {
+                "filename": "old.md", "knowledge_id": "kb", "verified": True,
+                "name": "[PUBLIC] COLLECTION — Originals",
+                "normalized": importer._sha256(root / "public/COLLECTION/superseded/old.md")}})
             fake = FakeApi()
             args = SimpleNamespace(url="http://127.0.0.1:3000", token_file=None, timeout=5, prune=False,
                                    allow_remote=False, allow_confidential_remote=False)
@@ -199,9 +267,22 @@ class ReviewRegressions(unittest.TestCase):
                     self.visited.append(name)
                     return {"id": "kb"}
                 def diff(self, knowledge_id, docs):
-                    return {"deleted": [{"filename": "old.md", "file_id": "old-id"}]}
+                    return {"added": [], "modified": [], "unmodified_count": 0, "deleted": [] if self.removed else [
+                        {"filename": "old.md", "file_id": "old-id"}]}
                 def cleanup(self, knowledge_id, file_ids):
                     self.removed.extend(file_ids)
+                def _request(self, method, url):
+                    kb = url.split("/")[-2]
+                    rows = self.diff(kb, [])["deleted"]
+                    return {"total": len(rows), "items": [{"id": r["file_id"], "filename": r["filename"]} for r in rows]}
+                def fingerprint(self):
+                    return "index"
+                def verify_file(self, fid, name, digest):
+                    pass
+            importer.save_ledger(root, "http://127.0.0.1:3000", {"old-id": {
+                "filename": "old.md", "knowledge_id": "kb", "verified": True,
+                "name": "[PUBLIC] COLLECTION — Originals",
+                "normalized": importer._sha256(root / "public/COLLECTION/superseded/old.md")}})
             fake = FakeApi()
             args = SimpleNamespace(url="http://127.0.0.1:3000", token_file=None, timeout=5, prune=False,
                                    allow_remote=False, allow_confidential_remote=False)
@@ -246,10 +327,11 @@ class ReviewRegressions(unittest.TestCase):
             with patch.dict("os.environ", {"BC250_OWUI_DESIRED_STATE": str(desired)}):
                 self.assertEqual(category.task_prompt_state_path(), desired)
 
-    def test_c5_revalidation_covers_generalist_role(self):
+    def test_c5_revalidation_no_longer_covers_retired_generalist_role(self):
+        # DEC-059: the Generalist left production; revalidation covers production roles only.
         script = (ROOT / "cmd/benchmark/revalidate.sh").read_text()
-        self.assertIn('readonly GENERALIST_MODEL=prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k', script)
-        self.assertIn('"$E2B_MODEL" "$E4B_MODEL" "$GENERALIST_MODEL"', script)
+        self.assertNotIn("GENERALIST_MODEL", script)
+        self.assertNotIn("prod-nemotron35-bolt-e4b-atomicchat-uncensored-q6-k", script)
 
     def test_l3_posttrans_classification_uses_pre_marker(self):
         spec = (ROOT / "packaging/bc250-llm-server.spec").read_text()
@@ -261,7 +343,7 @@ class ReviewRegressions(unittest.TestCase):
 
     def test_c8_verify_uses_desired_state_task_model_not_literal(self):
         script = (ROOT / "cmd/monitoring/verify-server.sh").read_text()
-        self.assertIn(".task.TASK_MODEL", script)
+        self.assertIn(".task.SYSTEM_MODEL", script)
         self.assertNotIn('--arg model "task-lfm25-1.2b-instruct-liquidai-q6-k"', script)
         self.assertIn('"$desired_task_model"', script)
 
@@ -344,12 +426,26 @@ class ReviewFollowUpRegressions(unittest.TestCase):
                     return {"id": "kb"}
 
                 def diff(self, knowledge_id, docs):
-                    return {"deleted": [{"filename": "../active/keep.md", "file_id": "escape-id"},
-                                        {"filename": "old.md", "file_id": "old-id"}]}
+                    rows = [{"filename": "../active/keep.md", "file_id": "escape-id"}]
+                    if not self.removed:
+                        rows.append({"filename": "old.md", "file_id": "old-id"})
+                    return {"added": [], "modified": [], "unmodified_count": 0, "deleted": rows}
 
                 def cleanup(self, knowledge_id, file_ids):
                     self.removed.extend(file_ids)
 
+                def _request(self, method, url):
+                    kb = url.split("/")[-2]
+                    rows = self.diff(kb, [])["deleted"]
+                    return {"total": len(rows), "items": [{"id": r["file_id"], "filename": r["filename"]} for r in rows]}
+                def fingerprint(self):
+                    return "index"
+                def verify_file(self, fid, name, digest):
+                    pass
+            importer.save_ledger(root, "http://127.0.0.1:3000", {"old-id": {
+                "filename": "old.md", "knowledge_id": "kb", "verified": True,
+                "name": "[PUBLIC] COLLECTION — Originals",
+                "normalized": importer._sha256(root / "public/COLLECTION/superseded/old.md")}})
             fake = FakeApi()
             args = SimpleNamespace(url="http://127.0.0.1:3000", token_file=None, timeout=5, prune=False,
                                    allow_remote=False, allow_confidential_remote=False)
