@@ -32,9 +32,9 @@ show_status() {
     return 0
   fi
 
-  local environment key value
+  local environment key value label
   environment="$(systemctl show ollama.service -p Environment --value --no-pager 2>/dev/null || true)"
-  for key in OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_MAX_LOADED_MODELS OLLAMA_NUM_PARALLEL OLLAMA_KEEP_ALIVE; do
+  for key in OLLAMA_CONTEXT_LENGTH OLLAMA_KV_CACHE_TYPE OLLAMA_MAX_LOADED_MODELS OLLAMA_NUM_PARALLEL OLLAMA_KEEP_ALIVE LLAMA_ARG_CACHE_RAM LLAMA_ARG_CTX_CHECKPOINTS; do
     value="$(printf '%s\n' "$environment" | tr ' ' '\n' | sed -n "s/^${key}=//p" | tail -n1)"
     case "$key" in
       OLLAMA_CONTEXT_LENGTH) label="Context" ;;
@@ -42,6 +42,8 @@ show_status() {
       OLLAMA_MAX_LOADED_MODELS) label="Max models" ;;
       OLLAMA_NUM_PARALLEL) label="Parallel" ;;
       OLLAMA_KEEP_ALIVE) label="Keep alive" ;;
+      LLAMA_ARG_CACHE_RAM) label="Prompt RAM MiB" ;;
+      LLAMA_ARG_CTX_CHECKPOINTS) label="Checkpoints" ;;
     esac
     printf '  %-16s %s\n' "$label:" "${value:-not set}"
   done
