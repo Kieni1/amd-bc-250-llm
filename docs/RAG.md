@@ -1,17 +1,17 @@
 # Managed office documents and RAG
 
-> **2026-11-09 `0.20.0-6` SOURCE:** Open WebUI 0.13.3 is pinned, including the fix for escaped-punctuation Knowledge searches (`Art\. 40`), without changing K6/1500/200/Jina. DEVICE acceptance needs effective chat-level Knowledge scoping and direct/automatic DE/FR lookup checks; upstream fix presence is not a RAG-quality PASS.
+> **2026-11-09 `0.20.0-6` (DEVICE-accepted 2026-11-10):** Open WebUI 0.13.3 is pinned, including the fix for escaped-punctuation Knowledge searches (`Art\. 40`), without changing K6/1500/200/Jina. DEVICE acceptance needs effective chat-level Knowledge scoping and direct/automatic DE/FR lookup checks; upstream fix presence is not a RAG-quality PASS.
 
 
 This guide covers the appliance's **local, privacy-oriented managed document workflow** and the RAG
 (retrieval-augmented generation) path that makes reviewed office documents searchable in Open WebUI.
 For the current managed corpus, German sources are authoritative, French documents are reviewed
 translations, and users may query in German, French or English by selecting the appropriate managed Knowledge lane. The workflow uses the package's existing Open WebUI
-and Tika services, the main answer lane on `11434`, and the dedicated embedding lane on `11437`. The current package uses Apache Tika 4.2.0-full for Open WebUI document extraction and tells
-Open WebUI to use its Tika-4 API contract. Exact-device testing with genuine LibreOffice DOCX files confirms that Tika 4 emits real Word bullets as `· item` rather than canonical Markdown `- item`; heading structure, table Markdown, list text/order and retrieved bullet/table facts remain intact, so the package intentionally does not rewrite those markers. It adds no separate vector service or
+and Tika services, the main answer lane on `11434`, and the dedicated embedding lane on `11437`. The current package uses Apache Tika 4.3.0-full for Open WebUI document extraction and tells
+Open WebUI to use its Tika-4 API contract. Prior device testing with genuine LibreOffice DOCX files confirms that Tika 4 emits real Word bullets as `· item` rather than canonical Markdown `- item`; heading structure, table Markdown, list text/order and retrieved bullet/table facts remain intact, so the package intentionally does not rewrite those markers. It adds no separate vector service or
 RAG daemon; document synchronization remains an explicit operator action.
 
-For the Open WebUI 0.13.3 WIP/Tika 4 combination (retained from the 0.12.5 baseline), BC-250 includes a narrow runtime guard for
+For the Open WebUI 0.14.3 candidate/Tika 4 combination (retained from the 0.12.5 baseline), BC-250 includes a narrow runtime guard for
 semantically empty extraction: a Tika HTTP-success response with missing/blank `tk:content` or the literal
 `<No text content found>` placeholder is converted into an ingestion failure instead of being stored and
 indexed as document text. The user-facing reason states that no usable text was found and notes that the
@@ -21,12 +21,12 @@ usable extracted text unless OCR is deliberately used through the separate OCR w
 compatibility guard whenever the Open WebUI or Tika extraction contract changes.
 
 Open WebUI's duplicate-content protection is an expected Knowledge policy, not an extraction failure. For
-the pinned 0.13.3 WIP backend BC-250 intends to present it as: `Duplicate document content — this content is already present
+the pinned 0.14.3 candidate backend BC-250 intends to present it as: `Duplicate document content — this content is already present
 in the knowledge collection.` The original indexed document remains the authoritative copy; regression
 harnesses treat this condition as an expected duplicate rejection and should retain the failed upload ID
 where possible so cleanup/orphan behavior can be checked separately.
 
-Apache Tika 4.2.0 now treats request-supplied configuration as untrusted by default and keeps
+Since 4.2.0, Apache Tika treats request-supplied configuration as untrusted by default and keeps
 per-request configuration disabled unless the operator opts in. BC-250 does not opt in: Tika remains
 unpublished on the host, attached only to the private container network, capability-dropped and
 reachable by the Open WebUI container. The package uses `/tika` and `/version`, not the changed
@@ -34,6 +34,10 @@ reachable by the Open WebUI container. The package uses `/tika` and `/version`, 
 server limits in a package-owned JSON file; Open WebUI's 128 MiB upload policy is already materially
 stricter than Tika's server request-size default. Add a custom Tika server configuration only if
 DEVICE evidence identifies a concrete resource or endpoint problem.
+
+Tika 4.3 changes Markdown formatting of math and table-cell line breaks.
+Check content, list order and table facts when comparing extractions across
+versions. Existing Knowledge collections are not automatically reindexed.
 
 There are two intentionally separate document paths. The **managed curated corpus** accepts text-native
 PDF and DOCX input: source → local extraction/agent normalization → human review → active Markdown →
@@ -112,7 +116,7 @@ Query prefix:   "Query: "
 Content prefix: "Document: "
 ```
 
-The previously accepted Open WebUI 0.12.5 persisted these fields through the retrieval API; 0.13.3 needs a DEVICE read-back. BC-250 converges them explicitly so an upgraded database cannot silently retain a prefix scheme that no longer matches the package embedding model. The same values remain in the Quadlet as conservative fresh-database bootstrap defaults.
+The previously accepted Open WebUI 0.12.5 persisted these fields through the retrieval API; 0.14.3 needs a DEVICE read-back. BC-250 converges them explicitly so an upgraded database cannot silently retain a prefix scheme that no longer matches the package embedding model. The same values remain in the Quadlet as conservative fresh-database bootstrap defaults.
 
 For Qwen3 Embedding, use an English query instruction and leave the content
 prefix empty:
@@ -195,10 +199,10 @@ and hybrid-without-reranker results have been measured.
 
 ### Measured tuning candidates, not fresh-install defaults
 
-Open WebUI 0.12.5 introduced settings retained in the 0.13.3 WIP that are relevant to this appliance but
+Open WebUI 0.12.5 introduced settings retained in the 0.14.3 candidate that are relevant to this appliance but
 remain conservative in the packaged Quadlet:
 
-- `RAG_SYSTEM_CONTEXT=false`: enabling it moves retrieved context to a stable
+- `RETRIEVAL_SYSTEM_CONTEXT=false`: enabling it moves retrieved context to a stable
   system-message position and can improve Ollama prefix/KV-cache reuse on follow-up
   questions. Test answer grounding as well as latency before enabling it.
 - `CHUNK_MIN_SIZE_TARGET=0`: with Markdown header splitting enabled, a non-zero
@@ -207,10 +211,10 @@ remain conservative in the packaged Quadlet:
 - `RAG_EMBEDDING_BATCH_SIZE=1`: Ollama accepts batched embedding inputs, but larger
   batches can increase memory pressure. Compare `1`, `4`, `8` and `16` on the real
   BC-250 before changing the default.
-- `RAG_EMBEDDING_BUFFER_SIZE=1000`: The Open WebUI 0.12.5 baseline saves very large document embeddings in bounded 1000-chunk buffers. This is separate from the request batch size; keep the upstream 1000-chunk default explicit unless real BC-250 ingestion evidence justifies a different memory/throughput tradeoff.
+- `EMBEDDING_BUFFER_SIZE=1000`: The Open WebUI 0.12.5 baseline saves very large document embeddings in bounded 1000-chunk buffers. This is separate from the request batch size; keep the upstream 1000-chunk default explicit unless real BC-250 ingestion evidence justifies a different memory/throughput tradeoff.
 
 Changing chunking or the embedding model requires reindexing affected Knowledge
-documents. `RAG_SYSTEM_CONTEXT` changes prompt placement rather than stored
+documents. `RETRIEVAL_SYSTEM_CONTEXT` changes prompt placement rather than stored
 embeddings, so it should be tested with a repeated multi-turn RAG conversation.
 The package deliberately does not auto-tune these settings.
 
@@ -373,7 +377,7 @@ fail with a recovery instruction.
 
 `prepare-batch` also persists its automated fidelity result in each new draft as
 `bc250_fidelity_status` plus `bc250_fidelity_note`. `pass` means the conservative
-critical-token coverage check found no missing token; `not-scored` means that check had
+critical-token check found no missing, added or changed occurrences; `not-scored` means that check had
 no useful tokens to score; `review` means the operator must visually compare the source
 and explicitly acknowledge the warning during `bc250 document review` before activation.
 Existing documents without these package metadata fields remain valid.
@@ -394,9 +398,34 @@ validated before any filesystem mutation; ambiguous multiple replacements for th
 need review, ready drafts, pending inbox sources, superseded revisions, currentness-review count, paired DE/FR
 families and lifecycle validation health. Add `--verbose` for source/fidelity/inbox detail. Add `--knowledge`
 (with an administrator API key) for a **read-only** Open WebUI Knowledge diff showing whether managed Knowledge
-is current or has pending add/update/stale/missing work; it never uploads, creates or prunes content.
+matches the local manifest or has pending add/update/stale/missing work. This check never uploads, creates or prunes content. A match does not establish that a search will return the intended evidence.
 
 ## 6. Markdown metadata, validation and ingestion
+
+PDF preparation retains numbered `[Page N]` markers. A page with fewer than
+25 non-whitespace characters is sparse. If more than half the pages are sparse,
+preparation defers the source for inspection and local OCR. A page-count mismatch
+also stops preparation. Otherwise, sparse pages are listed for mandatory review.
+Compare each against the original. Intentional blanks need no OCR. A text-rich
+page can still contain unreadable images.
+
+The fidelity check normalizes layout spacing and joins identifiers wrapped at a
+hyphen. For an unnumbered source chunk the normalizer restores Markdown
+bullets when a generated list starts at 1 and every item matches the source
+bullet list in order. Other numbering changes remain subject to review.
+Repeated values removed with decorative headers trigger manual review
+when occurrence counts change. Missing or newly introduced distinct critical
+values in a single-language multi-chunk source still stop preparation.
+
+DOCX extraction keeps paragraph and table row order. Headers, notes, tracked edits,
+numbering, drawings and merged cells trigger review because the text can be incomplete.
+
+Compare amounts, percentages, dates, legal references, identifiers and recipients with
+the original. Counts catch duplicated or missing values. They cannot establish which
+amount belongs to which row or whether a translation is correct. Always review bilingual
+drafts. Interactive approval records `bc250_review_sha256` for the trimmed Markdown
+body. Run review again after editing. Manual Markdown still requires explicit
+`review_required: false`, valid provenance and a nonempty body.
 
 Use compact front matter like the packaged template:
 
@@ -438,8 +467,60 @@ sudo bc250 document ingest
 ```
 
 `ingest` validates the lifecycle schema before using the package-pinned Open WebUI incremental
-knowledge API. Unchanged files are skipped and changed Markdown is uploaded before the stale remote copy is
-removed. If stale cleanup fails after a successful replacement upload, ingestion stops with the new copy preserved and reports that the old copy may still exist; fix the API/permission problem and rerun ingestion. Known superseded files (matching a local `superseded/` file and the remote diff filename) are removed automatically **after successful uploads**; all unrelated stale remote files stay indexed until `--prune` is explicitly supplied. If a removed collection disappears entirely from disk, its remote Knowledge base still requires an explicit administrative review/cleanup. The default credential is the protected package admin key under `/var/lib/bc250-llm-server/secrets/`. An explicit `--token-file` override must be a non-empty private regular file (normally `0600`) and must not be a symlink; neither key is stored in the corpus.
+knowledge API. Start with empty managed collections. Keep the private, operator-owned
+`.bc250_sync.json` (0600) at the corpus root with its matching corpus. It records
+the endpoint, Knowledge and file IDs, scope, lane, revision, source and Markdown
+hashes, verification state and effective indexing configuration fingerprint. No API
+token is saved there. Use the same operator and endpoint for status and ingestion.
+
+Ingest stages uploads across lanes before cleanup. It checks paginated membership,
+processing completion, reported file hashes and final diffs. Automatic replacement
+requires a verified managed file. Automatic retirement also requires an identical
+archived Markdown file. Unknown remote-only files remain searchable. **Explicit
+`--prune` can remove unrelated remote-only files**, even from an empty local lane.
+Review the remote inventory first. Removing an entire local collection still requires
+administrative review of its remote Knowledge base.
+
+Each returned upload ID is recorded as pending before verification. If a request
+fails, pause edits and rerun `sudo bc250 document ingest`. If you already made
+edits, save a copy outside the active tree, restore the staged file matching the
+reported SHA-256, finish ingestion and then reapply the changes through review.
+A staged replacement
+can resume when both IDs, lane, hashes and index settings still match the ledger.
+An unexplained duplicate blocks sync. Inspect both copies before resolving it.
+
+For a missing ledger, a lost upload response or an existing collection from
+`0.20.0-7`, restore a matching backup or rebuild into empty collections. To keep
+an existing collection, first check its membership and permissions and reindex it
+under the intended settings. Then run the following command only when you can
+confirm that reindex for all matching active files.
+
+```bash
+sudo bc250 document ingest --adopt-reindexed
+```
+
+This command records your reindex confirmation and verified matches locally.
+It cannot prove the historical indexing settings. It never uploads, creates or
+deletes remote files. Missing files wait for ordinary ingest. Changed files,
+ambiguous names, incomplete processing or a mismatched reported hash block
+adoption. If the local document has changed, save the edits separately, restore
+the exact uploaded revision, adopt it after reindexing and then review and ingest
+the edits as a new revision.
+
+**Existing collections from `0.20.0-7`** can contain superseded revisions with no
+ledger entry. Adoption records only matches to active files. Older remote-only
+revisions remain searchable. Compare their IDs and revisions against your archive,
+remove confirmed obsolete copies individually in Open WebUI Knowledge and inspect
+`sudo bc250 document status --knowledge` before relying on answers.
+Use a separate normal ingest after adoption. Adoption and pruning are mutually
+exclusive.
+
+If status reports `REINDEX REQUIRED`, rebuild the affected indexes under the intended
+settings, check permissions and run representative searches. The fingerprint covers
+embedding engine/model and prefixes, splitter, chunk geometry, header splitting
+and extraction engine. It cannot detect replacement weights under an unchanged tag.
+
+The default credential is the protected package admin key under `/var/lib/bc250-llm-server/secrets/`. An explicit `--token-file` override must be a non-empty private regular file (normally `0600`) and must not be a symlink; neither key is stored in the corpus.
 
 Incremental-sync responses are validated before filenames or remote file IDs are used. A
 missing/malformed knowledge ID, filename, stale-file ID, deletion ID or count is treated as
@@ -532,7 +613,7 @@ Multimodal OCR GGUFs require their matching image/projector path where applicabl
 used for ad-hoc visual A/B tests, but its chat output should not become the
 canonical RAG source without the same review/cleanup step.
 
-## 7. Retrieval mode: Open WebUI 0.12.5 baseline; 0.13.3 WIP requires DEVICE checks
+## 7. Retrieval mode: Open WebUI 0.12.5 baseline; 0.14.3 candidate requires DEVICE checks
 
 Use the package-owned **`Office - Documents / RAG`** preset for ordinary document questions.
 It is based on `prod-gemma4-e4b-unsloth-qat-ud-q4-k-xl`, keeps File Context available, and
@@ -687,14 +768,33 @@ without a demonstrated benefit for this single-machine pilot.
 
 ## Upload resource limits
 
-The Open WebUI container limits ad-hoc office uploads to 128 MiB and 20 files per
-request/chat and allowlists common office/text/document formats through
-`RAG_ALLOWED_FILE_EXTENSIONS`. Knowledge-base synchronization is still intended
-for curated bulk content and has its own lifecycle. `RAG_EMBEDDING_BATCH_SIZE`
+Open WebUI's browser allows up to **five files per chat**, counted across
+messages, with a 128 MiB limit per file. `ALLOWED_FILE_EXTENSIONS` lists the
+supported formats. Remove a sixth attachment before sending. If an older chat
+already contains more than five, it remains readable. Start a new chat with
+only the needed files to continue. API clients must enforce their own limit.
+
+The automatic full-text threshold is 4,096 tokens per attachment. Five files
+at that threshold plus six 1,500-token passages total 29,480 tokens. That
+leaves 3,288 in a 32,768-token Documents context for instructions, source
+wrappers, history, the question and output. This estimate uses the retrieval
+tokenizer. Model tokenization, forced full text and tool output can change it.
+A file count alone cannot guarantee that all evidence reaches the model.
+
+Use a fresh Documents chat and prefer three or four files when each is near
+the threshold. An overlong prompt can
+lose text from the middle while the source list still looks complete. Deep
+has a 16K context and accepts at most three readable files with 30,000
+extracted characters in total. It checks access and size before switching to
+full text. Dense content and long history can still exhaust the context.
+For long documents prefer indexed retrieval in Documents.
+
+Knowledge-base synchronization is still intended for curated bulk content and has
+its own lifecycle. `RAG_EMBEDDING_BATCH_SIZE`
 remains 1 until the BC-250 embedding benchmark demonstrates that larger Ollama
 batches improve throughput without memory or compatibility regressions.
 
-For the 0.13.3 runtime candidate, recheck Knowledge API pagination and membership read-back before allowing destructive upload pruning; the existing fail-closed inventory was verified against the older 0.12.5 API and its source file is frozen in this WIP. This is an installed-runtime compatibility gate, not permission to enable destructive pruning during tests.
+For the 0.14.3 runtime candidate, recheck Knowledge API pagination and membership read-back before allowing destructive upload pruning; the existing fail-closed inventory was verified against the older 0.12.5 API and its source file is frozen in this WIP. This is an installed-runtime compatibility gate, not permission to enable destructive pruning during tests.
 
 ### DE / FR private test-role configuration (0.20.0-6)
 
